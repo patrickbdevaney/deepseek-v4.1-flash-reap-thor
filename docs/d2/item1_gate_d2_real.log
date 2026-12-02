@@ -1,0 +1,170 @@
+== /home/patrickd/v41-d2/work-d2/golden_real/L05_e0/
+[gate_d2] NVIDIA Thor, 20 SMs, smem/SM 228 KB
+  iq2_xxs: k_d2m MT1 128 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq2_xs: k_d2m MT1 127 regs 0 B local 2 CTAs/SM, MT8 124 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq1_m: k_d2m MT1 110 regs 0 B local 2 CTAs/SM, MT8 120 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+iq2_xxs: table 32768 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.274, max abs err 0.0156 (0.0123 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.274, max abs err 0.0156 (0.0123 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.274, max abs err 0.0156 (0.0123 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.274, max abs err 0.0156 (0.0123 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 4 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8243, max abs err 0.0105 (0.0127 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8243, max abs err 0.0105 (0.0127 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8243, max abs err 0.0105 (0.0127 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8243, max abs err 0.0105 (0.0127 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 7 / 40960 differ (informational)
+iq2_xs: table 65536 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.242, max abs err 0.0154 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.242, max abs err 0.0154 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.242, max abs err 0.0154 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.242, max abs err 0.0154 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 4 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8367, max abs err 0.00781 (0.00933 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8367, max abs err 0.00781 (0.00933 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8367, max abs err 0.00781 (0.00933 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8367, max abs err 0.00781 (0.00933 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 5 / 40960 differ (informational)
+iq1_m: table 32768 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0156 (0.0125 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0156 (0.0125 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0156 (0.0125 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0156 (0.0125 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 4 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8478, max abs err 0.0078 (0.0092 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8478, max abs err 0.0078 (0.0092 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8478, max abs err 0.0078 (0.0092 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8478, max abs err 0.0078 (0.0092 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 5 / 40960 differ (informational)
+PASS
+rc=0
+== /home/patrickd/v41-d2/work-d2/golden_real/L35_e0/
+[gate_d2] NVIDIA Thor, 20 SMs, smem/SM 228 KB
+  iq2_xxs: k_d2m MT1 128 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq2_xs: k_d2m MT1 127 regs 0 B local 2 CTAs/SM, MT8 124 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq1_m: k_d2m MT1 110 regs 0 B local 2 CTAs/SM, MT8 120 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+iq2_xxs: table 32768 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.265, max abs err 0.0153 (0.0121 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.265, max abs err 0.0153 (0.0121 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.265, max abs err 0.0153 (0.0121 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.265, max abs err 0.0153 (0.0121 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 7 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8728, max abs err 0.00779 (0.00893 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8728, max abs err 0.00779 (0.00893 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8728, max abs err 0.00779 (0.00893 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8728, max abs err 0.00779 (0.00893 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 4 / 40960 differ (informational)
+iq2_xs: table 65536 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.239, max abs err 0.0156 (0.0126 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.239, max abs err 0.0156 (0.0126 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.239, max abs err 0.0156 (0.0126 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.239, max abs err 0.0156 (0.0126 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 4 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8654, max abs err 0.0078 (0.00901 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8654, max abs err 0.0078 (0.00901 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8654, max abs err 0.0078 (0.00901 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8654, max abs err 0.0078 (0.00901 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 5 / 40960 differ (informational)
+iq1_m: table 32768 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0155 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0155 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0155 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.247, max abs err 0.0155 (0.0124 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 8 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8712, max abs err 0.00779 (0.00894 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8712, max abs err 0.00779 (0.00894 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8712, max abs err 0.00779 (0.00894 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8712, max abs err 0.00779 (0.00894 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 4 / 40960 differ (informational)
+PASS
+rc=0

@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -56,9 +57,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ops import corpus_spec as spec  # noqa: E402
 from ops.lib import env  # noqa: E402
 
+# Domain-REAP track (docs/domain/PLAN.md, ops/dom/README.md): V41_DOM=1 swaps in the 6-bucket domain spec
+# and writes under $V41_WORK/dom; unset, the spec and every path are exactly the original ones.
+DOM = os.environ.get("V41_DOM") == "1"
+if DOM:
+    from ops.dom import corpus_spec_dom as spec  # noqa: E402,F811
+
 STAGE = "s02"
-OUT = env.WORK / "corpus"
-LEDGER = env.LOGS / "s02_ledger.json"
+# V41_DOM_DRAW=2: the dose-response draw (PLAN): same buckets at 2x rows, every source resuming after the rows the
+# first draw read, into $V41_WORK/dom/corpus_draw2 (build the first draw first).
+DRAW = os.environ.get("V41_DOM_DRAW", "1") if DOM else "1"
+DRAW_SCALE = 2 if DRAW == "2" else 1
+OUT = (env.WORK / "dom" / ("corpus_draw2" if DRAW == "2" else "corpus")) if DOM else env.WORK / "corpus"
+LEDGER = env.LOGS / (("dom_s02_draw2_ledger.json" if DRAW == "2" else "dom_s02_ledger.json") if DOM else "s02_ledger.json")
+PROBE = env.LOGS / ("dom_s02_probe.json" if DOM else "s02_probe.json")
 TEXT, IMAGE_START, IMAGE, IMAGE_NEW_LINE, IMAGE_END = -1, 0, 1, 2, 3
 CFG = json.load(open(env.INFERENCE / "config.json"))
 
@@ -79,6 +91,34 @@ def spec_hash() -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def first_draw_reads() -> dict | None:
+    """Second draw only: rows each source read in the first draw (sources.json keys are bucket/name)."""
+    if DRAW != "2":
+        return None
+    p = env.WORK / "dom" / "corpus" / "sources.json"
+    if not (env.WORK / "dom" / "corpus" / "manifest.json").exists():
+        raise SystemExit("draw 2 needs the finished first draw ($V41_WORK/dom/corpus/manifest.json)")
+    return {k: v.get("read", 0) + v.get("skipped_first_draw", 0) for k, v in json.load(open(p)).items()}
+
+
+def pool_hash(bucket: str, a) -> str:
+    """Domain track: identity of one pool's source list (+ generator policy), so a reconciled pool is rebuilt alone."""
+    blob = json.dumps({"policy": a.generator_policy, "seq": spec.SEQ_LEN, "draw": DRAW,
+                       "plan": [(sa, n) for sa, _, n in spec.subarea_plan(bucket, spec.rows_per_bucket(a.total_tokens)[bucket])],
+                       "rows": spec.rows_per_bucket(a.total_tokens)[bucket],
+                       "src": [(s["hf_id"], s["config"], s["split"], s["weight"], s.get("include"), s.get("exts"),
+                                s.get("exclude"), s.get("max_files"), s.get("data_files")) for s in pool_sources(bucket)],
+                       # local jsonl content (self-traces, transcripts, threads, owner repos): a pool goes stale when one
+                       # lands or changes, so `--pools <all>` after a trace window rebuilds exactly the affected pools
+                       "local": [(s["hf_id"], (env.WORK / s["hf_id"][6:]).stat().st_size if (env.WORK / s["hf_id"][6:]).exists()
+                                  else None) for s in pool_sources(bucket) if s["hf_id"].startswith("local:")],
+                       # live-licence handling that is not part of the source tuple (2026-11-01 GPL/GFDL NC fix)
+                       "lic": [(s["hf_id"], s.get("licence_ignore"), s.get("live_licence_override")) for s in pool_sources(bucket)
+                               if s.get("licence_ignore") or s.get("live_licence_override")] + ["gpl-nc-fix-1"]},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
 def dry_run(allow_unverified: bool, policy: str, total: int) -> None:
     rows = spec.rows_per_bucket(total)
     print(f"spec {spec_hash()}: ~{total:,} tokens; generator policy {policy}")
@@ -96,6 +136,8 @@ def dry_run(allow_unverified: bool, policy: str, total: int) -> None:
 
 
 def live_licence(src: dict) -> str | None:
+    if "live_licence_override" in src:          # domain spec: a dual-licence repo read only in its permissive part
+        return src["live_licence_override"]
     if not src["hf_id"].startswith(("local:", "git:")):
         try:
             from huggingface_hub import HfApi
@@ -106,6 +148,8 @@ def live_licence(src: dict) -> str | None:
             return f"error: {type(e).__name__}"
     if src["hf_id"].startswith("git:"):
         repo, ref = git_ref(src)
+        if hasattr(spec, "git_licence"):          # domain spec: classify every LICENSE/COPYING file + record the sha
+            return spec.git_licence(repo, ref, src.get("licence_ignore", ()))
         for name in ("LICENSE", "LICENSE.txt", "LICENSE.md"):
             r = subprocess.run(["git", "-C", repo, "show", f"{ref}:{name}"], capture_output=True, text=True)
             if r.returncode == 0:
@@ -122,6 +166,8 @@ def git_ref(src: dict) -> tuple[str, str]:
 
 
 def stream(src: dict):
+    if "stream" in src:                          # domain spec: per-file git rows, HF data_files subsets
+        return src["stream"](src)
     hid = src["hf_id"]
     if hid.startswith("local:"):
         p = env.WORK / hid[6:]
@@ -255,11 +301,16 @@ def url_filter(src: dict):
     return re.compile(pat)
 
 
-def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict) -> list[dict]:
-    """Fill one pool to `budget` tokens. Returns rows: {tokens, types, valid, docs, images}."""
+def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict, srcs=None, min_fill=0.9, skip=None,
+               key_prefix="", prompts=None) -> list[dict]:
+    """Fill one pool to `budget` tokens. Returns rows: {tokens, types, valid, docs, images}.
+    Domain track only: `srcs` (one sub-area's sources), `min_fill` 0 (the caller checks the whole pool), `skip`
+    (rows of each source already read by the first draw), `key_prefix` (bucket/ in sources.json keys) and `prompts`
+    (a list that collects each kept chat document's first user turn with the pool row it starts in)."""
     S = spec.SEQ_LEN
     long_pool = bucket == "longctx"
-    srcs = [s for s in pool_sources(bucket) if spec.usable(s, a.allow_unverified, a.generator_policy)[0]]
+    if srcs is None:
+        srcs = [s for s in pool_sources(bucket) if spec.usable(s, a.allow_unverified, a.generator_policy)[0]]
     wsum = sum(s["weight"] for s in srcs)
     rows: list[dict] = []
     cur = None
@@ -282,7 +333,7 @@ def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict) -> list[dict
         quota = int(budget * s["weight"] / wsum + deficit * s["weight"] / w_left)
         deficit -= deficit * s["weight"] / w_left
         live = live_licence(s)
-        rec = rep.setdefault(name, {"bucket": bucket, "licence_declared": s["licence"], "licence_live": live,
+        rec = rep.setdefault(key_prefix + name, {"bucket": bucket, "licence_declared": s["licence"], "licence_live": live,
                                     "licence_live_ok": spec.licence_ok(live), "generator": s["generator"],
                                     "status": s["status"], "read": 0, "kept": 0, "tokens": 0})
         if spec.licence_ok(live) is False:
@@ -293,12 +344,17 @@ def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict) -> list[dict
         flt = url_filter(s)
         got, t0 = 0, time.time()
         try:
-            for row in stream(s):
+            it = stream(s)
+            if skip and skip.get(key_prefix + name):            # second draw: start after the first draw's rows
+                it = itertools.islice(it, skip[key_prefix + name], None)
+                rec["skipped_first_draw"] = skip[key_prefix + name]
+            for row in it:
                 if got >= quota:
                     break
                 rec["read"] += 1
                 if flt is not None and not flt.search(str(row.get("url", ""))):
                     continue
+                doc = None
                 try:
                     if bucket == "vision":
                         msgs = vision_messages(row, img_dir, f"{si}_{rec['read']}")
@@ -338,13 +394,20 @@ def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict) -> list[dict
                     # one document may not dominate a source: cap at two rows and at the quota left
                     # (2026-10-19: whole SWE-rebench patches took 524k against a 224k quota)
                     ids = ids[: min(2 * S, quota - got)]
+                    tool = DOM and isinstance(doc, list) and any(m.get("tool_calls") for m in doc)
+                    if prompts is not None and isinstance(doc, list) and not s.get("calibration_only"):
+                        u = next((m.get("content") for m in doc if m.get("role") == "user"), None)
+                        if isinstance(u, str) and u.strip():
+                            start = len(rows) - 1 if cur is not None and len(cur["tokens"]) < S else len(rows)
+                            prompts.append({"source": name, "prompt": u.strip(), "row": start, "tools": _doc_tools(doc) if tool else None})
                     pos = 0
                     while pos < len(ids):
                         if cur is None or len(cur["tokens"]) == S:
                             cur = new_row()
                         k = min(S - len(cur["tokens"]), len(ids) - pos)
                         cur["tokens"] += ids[pos:pos + k]; cur["types"] += [TEXT] * k; cur["valid"] += [1] * k
-                        cur["docs"].append({"source": name, "tokens": k})
+                        cur["docs"].append({"source": name, "tokens": k, **({"tool": True} if tool else {}),
+                                            **({"sa": True, "calibration_only": True} if DOM and s.get("calibration_only") else {})})
                         pos += k; got += k
                 rec["kept"] += 1
         except Exception as e:
@@ -364,10 +427,211 @@ def build_pool(bucket: str, budget: int, R: Renderer, a, rep: dict) -> list[dict
             else:
                 rows.pop()
         rows = rows[: budget // S]
-    if filled() < 0.9 * budget:
+    if filled() < min_fill * budget:
         raise RuntimeError(f"{bucket}: only {filled():,}/{budget:,} tokens; sources too thin. Fix the spec rather "
                            "than letting another pool absorb the share")
     return rows
+
+
+def build_pool_dom(bucket: str, n_rows: int, R: Renderer, a, rep: dict, skip=None) -> list[dict]:
+    """Domain track: stratified pool. Rows are packed per sub-area (spec.subarea_plan: selftraces share, >= floor per
+    topical sub-area, rest by value); a sub-area's shortfall (e.g. absent selftraces) flows to the later sub-areas by
+    planned rows; each sub-area holds out its own last rows; rows are interleaved smoothly across sub-areas."""
+    S = spec.SEQ_LEN
+    # a git source whose clone is absent would silently hand its quota on: refuse unless prep.py recorded it FAILED
+    pm = env.WORK / "dom" / "prep_manifest.json"
+    failed = {k for k, v in (json.load(open(pm)).get("clone", {}) if pm.exists() else {}).items()
+              if isinstance(v, dict) and "error" in v}
+    absent = [x["repo"] for x in spec.SOURCES[bucket] if x["hf_id"].startswith("git:")
+              and not any((Path(spec.git_paths(x)[0]) / h).exists() for h in ("HEAD", ".git/HEAD", ".git"))  # bare or working tree
+              and x["repo"] not in failed]
+    if absent:
+        raise RuntimeError(f"{bucket}: git sources not cloned yet (run ops/dom/prep.py clone): {absent}")
+    plan = spec.subarea_plan(bucket, n_rows, lambda s: spec.usable(s, a.allow_unverified, a.generator_policy)[0])
+    by_sa: dict[str, list[dict]] = {}
+    cand: list[dict] = []
+    deficit = carry = 0.0
+    for i, (sa, srcs, n) in enumerate(plan):
+        left = sum(m for _, _, m in plan[i:])
+        extra = deficit * n / left
+        deficit -= extra
+        # carry the rounding remainder: rounding each share alone gave 0.8 -> 1 row in 10 sub-areas, so pools came
+        # out at 52 rows instead of 50 (frontier/engineering, 2026-11-01)
+        target = n + extra + carry
+        want = int(round(target))
+        carry = target - want
+        pr: list[dict] = []
+        # +1 row of budget: build_pool drops a trailing partial row, which cost every sub-area one row
+        rows = build_pool(bucket, (want + 1) * S, R, a, rep, srcs=srcs, min_fill=0.0, skip=skip, key_prefix=f"{bucket}/",
+                          prompts=pr)[:want] if want else []
+        for r in rows:
+            r["subarea"] = sa
+        k = max(1, round(len(rows) * spec.HELDOUT_ROWS_FRACTION)) if rows else 0
+        for j, r in enumerate(rows):
+            r["heldout"] = j >= len(rows) - k
+        cand += [{**p, "subarea": sa, "heldout": rows[p["row"]]["heldout"]} for p in pr if p["row"] < len(rows)]
+        by_sa[sa] = rows
+        deficit += max(0, want - len(rows))
+        env.log(f"{bucket}/{sa}: {len(rows)}/{want} rows (planned {n}), {k} held out", STAGE)
+    order = spec.interleave_keys({sa: len(r) for sa, r in by_sa.items() if r})
+    nxt = dict.fromkeys(by_sa, 0)
+    pool = []
+    for sa in order:
+        pool.append(by_sa[sa][nxt[sa]]); nxt[sa] += 1
+    if len(pool) < 0.9 * n_rows:
+        raise RuntimeError(f"{bucket}: only {len(pool)}/{n_rows} rows; sources too thin. Fix the spec")
+    # every bucket keeps >= 10% of its tokens as tool-calling DSML documents (coordinator 2026-11-01)
+    tool_tok = sum(d["tokens"] for r in pool for d in r["docs"] if d.get("tool"))
+    all_tok = sum(sum(r["valid"]) for r in pool)
+    env.log(f"{bucket}: tool-calling DSML tokens {tool_tok:,}/{all_tok:,} = {tool_tok / max(1, all_tok):.1%}", STAGE)
+    if tool_tok < 0.10 * all_tok:
+        raise RuntimeError(f"{bucket}: tool-calling tokens {tool_tok / max(1, all_tok):.1%} < 10%; fix the tool-use sources")
+    if DRAW == "1":
+        write_prompts(bucket, cand, plan, R, rep)
+    return pool
+
+
+PROMPTS_PER_BUCKET = 300
+PROMPT_MAX_TOKENS = 2048
+# generic (not bucket-specific) tool-calling sets: calibration rows yes, self-trace task prompts no
+GENERIC = ("nvidia/Nemotron-SFT-Agentic-v2", "nvidia/Nemotron-Agentic-v1")
+
+
+def eval_ids(bucket: str) -> set[str]:
+    """HF dataset ids / GitHub repos named in table C (evaluation) of docs/domain/sources/<bucket>.md."""
+    src = env.REPO / "docs" / "domain" / "sources"
+    md = src / f"{bucket}.md"
+    if not md.exists():   # v3 buckets whose catalogue has not landed yet read the catalogue they were split from
+        md = src / f"{ {'engineering': 'engsim', 'robotics': 'engsim', 'lifesci': 'sciences'}.get(bucket, bucket)}.md"
+    if not md.exists():
+        return set()
+    txt = md.read_text()
+    m = re.search(r"^## C\b.*?(?=^## |\Z)", txt, re.M | re.S)
+    sec = m.group(0) if m else ""
+    return set(re.findall(r"huggingface\.co/datasets/([\w.-]+/[\w.-]+)", sec)) | \
+        set(re.findall(r"github\.com/([\w.-]+/[\w.-]+)", sec))
+
+
+def _doc_tools(doc: list) -> list | None:
+    """The tool schema a tool-calling document was rendered with (system-turn `tools`), so its prompt stays answerable."""
+    for m in doc:
+        if m.get("tools"):
+            return m["tools"]
+    return None
+
+
+# A prompt that presumes a live session (Claude Code tools, a working tree, a web tool) cannot be answered without tools.
+_LIVE = re.compile(r"\b(WebSearch|WebFetch|TodoWrite|use the \w+ tool|in this repo(sitory)?|working directory|"
+                   r"run (the )?(tests|command)s?|/home/\w+|~/[\w.-]+/)", re.I)
+TOOL_PROMPT_SHARE = 0.2    # coordinator: mostly self-contained prompts, a minority carrying a tool schema
+
+
+def extra_prompt_candidates(bucket: str, plan, rep: dict, need: int, chat: set[str] | None = None) -> list[dict]:
+    """More first-user-turn candidates when the pool's own chat documents give too few: each chat/instruction source
+    of the bucket is read past the rows the pool consumed (sources.json `read`), so these documents are NOT in the
+    corpus (`pool_row` None, `heldout` False). At most 3,000 rows are scanned per source. Only sources that gave chat
+    documents in the pool (`chat`) are read: re-streaming a text source past a large `read` offset (papers behind a
+    keyword filter) costs tens of minutes for nothing."""
+    srcs = [(sa, x) for sa, xs, _ in plan if sa != "selftraces" for x in xs
+            if not x["hf_id"].startswith("git:") and x["fn"] is not None and not any(g in x["hf_id"] for g in GENERIC)
+            and not x.get("calibration_only")
+            and (chat is None or x["hf_id"] + (f"/{x['config']}" if x["config"] else "") + (f":{x['split']}" if x["split"] else "") in chat)]
+    per = -(-need * 2 // max(1, len(srcs)))
+    out = []
+    for sa, x in srcs:
+        name = x["hf_id"] + (f"/{x['config']}" if x["config"] else "") + (f":{x['split']}" if x["split"] else "")
+        start = rep.get(f"{bucket}/{name}", {}).get("read", 0)
+        got = 0
+        try:
+            for row in itertools.islice(stream(x), start, start + 3000):
+                try:
+                    doc = x["fn"](row)
+                except Exception:
+                    continue
+                if not isinstance(doc, list):
+                    continue
+                u = next((m.get("content") for m in doc if m.get("role") == "user"), None)
+                if isinstance(u, str) and u.strip():
+                    tl = _doc_tools(doc) if any(m.get("tool_calls") for m in doc) else None
+                    out.append({"source": name, "prompt": u.strip(), "row": None, "subarea": sa, "heldout": False, "tools": tl})
+                    got += 1
+                    if got >= per:
+                        break
+        except Exception as e:
+            env.log(f"{bucket}: extra prompts from {name}: {type(e).__name__}: {str(e)[:200]}", STAGE, "WARN")
+    return out
+
+
+def write_prompts(bucket: str, cand: list[dict], plan, R: Renderer, rep: dict | None = None) -> None:
+    """Self-trace prompt pool (coordinator): ~PROMPTS_PER_BUCKET first user turns from the pool's chat documents,
+    stratified by sub-area (by planned rows), round-robin over sources inside a sub-area, deduplicated, at most
+    PROMPT_MAX_TOKENS tokens, never from a table-C eval source or from self-traces; `heldout` marks prompts whose
+    document sits in a held-out corpus row (do not reuse those for training traces)."""
+    ev = eval_ids(bucket)
+    seen, ok = set(), []
+    for p in cand:
+        if "dom/selftraces/" in p["source"] or any(e in p["source"] for e in ev) or any(g in p["source"] for g in GENERIC):
+            continue
+        key = hashlib.sha1(re.sub(r"\s+", " ", p["prompt"].lower()).encode()).hexdigest()
+        if key in seen or len(p["prompt"]) < 40:
+            continue
+        seen.add(key)
+        if len(R.tok.encode(p["prompt"])) > PROMPT_MAX_TOKENS:
+            continue
+        ok.append(p)
+    if len(ok) < PROMPTS_PER_BUCKET and rep is not None:      # top up from documents outside the corpus
+        for p in extra_prompt_candidates(bucket, plan, rep, PROMPTS_PER_BUCKET - len(ok), {p["source"] for p in cand}):
+            if any(e in p["source"] for e in ev) or len(p["prompt"]) < 40:
+                continue
+            key = hashlib.sha1(re.sub(r"\s+", " ", p["prompt"].lower()).encode()).hexdigest()
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(R.tok.encode(p["prompt"])) <= PROMPT_MAX_TOKENS:
+                ok.append(p)
+    planned = {sa: n for sa, _, n in plan if sa != "selftraces"}
+    # self-contained prompts (no tool schema, no live-session assumptions) form the majority; prompts of tool-calling
+    # documents keep their tool schema (`tools`) and are capped at TOOL_PROMPT_SHARE
+    with_tools = [p for p in ok if p.get("tools")]
+    plain = [p for p in ok if not p.get("tools") and not _LIVE.search(p["prompt"])]
+    n_tool = min(len(with_tools), round(TOOL_PROMPT_SHARE * PROMPTS_PER_BUCKET))
+    out = _stratify(plain, planned, PROMPTS_PER_BUCKET - n_tool)
+    out += _stratify(with_tools, planned, n_tool)    # strict cap: a short plain pool is not back-filled with tool prompts
+    d = env.WORK / "dom" / "prompts"; d.mkdir(parents=True, exist_ok=True)
+    dropped_live = sum(1 for p in ok if not p.get("tools") and _LIVE.search(p["prompt"]))
+    with open(d / f"{bucket}.jsonl.tmp", "w") as fh:
+        for p in out:
+            fh.write(json.dumps({"bucket": bucket, "subarea": p["subarea"], "source": p["source"], "prompt": p["prompt"],
+                                 "heldout": p["heldout"], "pool_row": p["row"], "in_corpus": p["row"] is not None,
+                                 "needs_tools": bool(p.get("tools")), "tools": p.get("tools")}) + "\n")
+    os.replace(d / f"{bucket}.jsonl.tmp", d / f"{bucket}.jsonl")
+    env.log(f"{bucket}: {len(out)} self-trace prompts ({sum(p['heldout'] for p in out)} from held-out rows; "
+            f"{sum(bool(p.get('tools')) for p in out)} with a tool schema; {len(cand)} candidates, {len(ok)} after "
+            f"dedup/length/eval filters, {dropped_live} live-session prompts dropped) -> {d / (bucket + '.jsonl')}", STAGE)
+
+
+def _stratify(cands: list[dict], planned: dict, n: int) -> list[dict]:
+    """n prompts spread over sub-areas by planned rows (thin sub-areas first, unused quota flows on), round-robin over
+    the sources inside a sub-area."""
+    if n <= 0 or not cands:
+        return []
+    by_sa: dict[str, dict[str, list[dict]]] = {}
+    for p in cands:
+        by_sa.setdefault(p["subarea"], {}).setdefault(p["source"], []).append(p)
+    tot = sum(planned.get(sa, 0) for sa in by_sa) or 1
+    quota = {sa: max(1, round(n * planned.get(sa, 0) / tot)) for sa in by_sa}
+    out, spare = [], 0
+    for sa in sorted(by_sa, key=lambda x: sum(map(len, by_sa[x].values()))):
+        q = quota[sa] + spare
+        srcs = [list(v) for v in by_sa[sa].values()]
+        got = []
+        while len(got) < q and any(srcs):
+            for v in srcs:
+                if v and len(got) < q:
+                    got.append(v.pop(0))
+        spare = q - len(got)
+        out += got
+    return out[:n]
 
 
 def probe(a) -> None:
@@ -396,7 +660,7 @@ def probe(a) -> None:
                 rec["error"] = f"{type(e).__name__}: {str(e)[:300]}"
             out[name] = rec
             env.log(f"probe {name}: {json.dumps({k: v for k, v in rec.items() if k != 'columns'}, default=str)}", STAGE)
-    env.atomic_json(env.LOGS / "s02_probe.json", out)
+    env.atomic_json(PROBE, out)
 
 
 def main():
@@ -406,8 +670,11 @@ def main():
     ap.add_argument("--probe-rows", type=int, default=64)
     ap.add_argument("--allow-unverified", action="store_true",
                     help="include sources whose generator is 'unverified' (only after checking their cards)")
-    ap.add_argument("--generator-policy", choices=spec.GENERATOR_POLICIES, default="no-claude")
+    ap.add_argument("--generator-policy", choices=spec.GENERATOR_POLICIES, default=getattr(spec, "DEFAULT_POLICY", "no-claude"))
     ap.add_argument("--total-tokens", type=int, default=spec.TOTAL_TOKENS)
+    if DOM:
+        ap.add_argument("--pools", nargs="*", default=None,
+                        help="domain track: build only these pools and skip corpus assembly (re-run without it to assemble)")
     a = ap.parse_args()
     if a.dry_run:
         return dry_run(a.allow_unverified, a.generator_policy, a.total_tokens)
@@ -417,7 +684,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     led = env.Ledger(LEDGER)
     h = spec_hash()
-    if led.get("spec", {}).get("hash") not in (None, h):
+    if DOM:   # domain track: each pool carries its own source hash and is rebuilt alone when its source list changes
+        if led.get("spec", {}).get("generator_policy") not in (None, a.generator_policy):
+            raise SystemExit(f"ledger was built with policy {led.get('spec')['generator_policy']}; move {OUT} aside first")
+    elif led.get("spec", {}).get("hash") not in (None, h):
         raise SystemExit(f"ledger was built with spec {led.get('spec')['hash']}, current {h}; move {OUT} aside first")
     led.mark("spec", hash=h, generator_policy=a.generator_policy, allow_unverified=a.allow_unverified)
     plan = spec.rows_per_bucket(a.total_tokens)
@@ -425,12 +695,28 @@ def main():
     rep = json.load(open(OUT / "sources.json")) if (OUT / "sources.json").exists() else {}
     for b in spec.BUCKETS:
         part = OUT / f"pool_{b}.json"
-        if led.done(f"pool:{b}") and part.exists():
+        if DOM:
+            if a.pools is not None and b not in a.pools:
+                continue
+            ph = pool_hash(b, a)
+            if led.done(f"pool:{b}") and part.exists() and led.get(f"pool:{b}", {}).get("hash") == ph:
+                continue
+            rep = {k: v for k, v in rep.items() if v.get("bucket") != b}     # a rebuilt pool re-counts its sources
+        elif led.done(f"pool:{b}") and part.exists():
             continue
-        rows = build_pool(b, plan[b] * spec.SEQ_LEN, R, a, rep)
+        if DOM:
+            rows = build_pool_dom(b, plan[b] * DRAW_SCALE, R, a, rep, skip=first_draw_reads())
+        else:
+            rows = build_pool(b, plan[b] * spec.SEQ_LEN, R, a, rep)
         env.atomic_json(part, rows)
         env.atomic_json(OUT / "sources.json", rep)
-        led.finish(f"pool:{b}", rows=len(rows), tokens=sum(sum(r["valid"]) for r in rows))
+        led.finish(f"pool:{b}", rows=len(rows), tokens=sum(sum(r["valid"]) for r in rows), **({"hash": ph} if DOM else {}))
+    if DOM and a.pools is not None:
+        env.log(f"pools {a.pools} built; corpus assembly skipped (--pools)", STAGE)
+        return
+    if DOM:
+        stale = [b for b in spec.BUCKETS if led.get(f"pool:{b}", {}).get("hash") != pool_hash(b, a)]
+        assert not stale, f"pools out of date with the spec: {stale}"
 
     pools = {b: json.load(open(OUT / f"pool_{b}.json")) for b in spec.BUCKETS}
     order = spec.interleave({b: len(pools[b]) for b in spec.BUCKETS})
@@ -447,20 +733,36 @@ def main():
             n = len(r["tokens"])
             mm["tokens"][off:off + n] = r["tokens"]; mm["types"][off:off + n] = r["types"]; mm["valid"][off:off + n] = r["valid"]
             n_held = max(1, round(len(pools[b]) * spec.HELDOUT_ROWS_FRACTION))
-            fh.write(json.dumps({"row": row, "bucket": b, "bucket_id": spec.BUCKETS.index(b), "offset": off, "length": n,
-                                 "heldout": i >= len(pools[b]) - n_held, "n_valid": int(sum(r["valid"])),
-                                 "docs": r["docs"], "images": r["images"]}) + "\n")
+            rec = {"row": row, "bucket": b, "bucket_id": spec.BUCKETS.index(b), "offset": off, "length": n,
+                   "heldout": i >= len(pools[b]) - n_held, "n_valid": int(sum(r["valid"])),
+                   "docs": r["docs"], "images": r["images"]}
+            if DOM:   # per-sub-area held-out flag (set by build_pool_dom) and the sub-area stat-bucket id for s03
+                rec.update(heldout=r["heldout"], subarea=r["subarea"], sub_id=spec.SUBAREAS.index(f"{b}/{r['subarea']}"))
+            fh.write(json.dumps(rec) + "\n")
             tok_by[b] += int(sum(r["valid"]))
             off += n
     os.replace(OUT / "rows.jsonl.tmp", OUT / "rows.jsonl")
     for m in mm.values():
         m.flush()
     total = sum(tok_by.values())
-    lens = [len(pools["longctx"][i]["tokens"]) for i in range(len(pools["longctx"]))]
+    lens = [len(r["tokens"]) for r in pools.get("longctx", [])]
     manifest = {"spec_hash": h, "rows": len(order), "tokens_total": T, "tokens_valid": total, "order": order,
                 "achieved_share": {b: tok_by[b] / total for b in spec.BUCKETS}, "target_share": spec.TOKEN_TARGET,
                 "longctx_lengths": lens, "max_row_len": max(len(r["tokens"]) for b in pools for r in pools[b]),
                 "generator_policy": a.generator_policy, "revision": env.REVISION, "ts": env.now()}
+    if DOM:
+        manifest["buckets"] = spec.BUCKETS          # s03 asserts this order before banking anything
+        manifest["subareas"] = spec.SUBAREAS
+        manifest["draw"] = DRAW
+        manifest["achieved_subarea_rows"] = {sa: sum(1 for b in pools for r in pools[b] if f"{b}/{r['subarea']}" == sa)
+                                             for sa in spec.SUBAREAS}
+        manifest["owner_repo_holdout"] = spec.OWNER_HOLDOUT     # LeverReplay: nothing on/after the cutoff is used
+        manifest["tool_token_share"] = {b: sum(d["tokens"] for r in pools[b] for d in r["docs"] if d.get("tool"))
+                                        / max(1, sum(sum(r["valid"]) for r in pools[b])) for b in spec.BUCKETS}
+        # Stack Exchange (H4 pre-2024): calibration only, never fine-tune data, share-alike (docs carry the same flags)
+        manifest["calibration_only_tokens"] = {b: sum(d["tokens"] for r in pools[b] for d in r["docs"]
+                                                      if d.get("calibration_only")) for b in spec.BUCKETS}
+        manifest["calibration_only_policy"] = spec.SE_USE
     env.atomic_json(OUT / "manifest.json", manifest)
     env.log(f"corpus done: {len(order)} rows, {total:,} tokens, achieved "
             + ", ".join(f"{b} {v:.3f}" for b, v in manifest["achieved_share"].items()), STAGE)
@@ -468,3 +770,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    if DOM:   # HF streaming leaves download threads behind; interpreter shutdown then hung 6 min and aborted (frontier,
+        sys.stdout.flush(); sys.stderr.flush()   # 2026-11-01) after the pool was already saved
+        os._exit(0)

@@ -72,6 +72,31 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
 - `POST /v1/completions` takes a raw prompt.
 - Requests are served one at a time; the queue depth is in `/metrics`.
 
+### Anthropic Messages API and Claude Code
+
+`POST /v1/messages` (streaming and non-streaming) and `POST /v1/messages/count_tokens` speak the Anthropic Messages API. A request is translated into the same internal request `/v1/chat/completions` builds, so the prompt is identical for the same conversation (`tests/gate_api.cpp` checks this byte for byte).
+
+- Any `model` name is accepted, served by the local model and echoed back. `x-api-key`, `anthropic-version` and `anthropic-beta` are ignored.
+- `system` (string or text blocks), `messages` with text, image (base64), tool_use, tool_result (string or blocks; `is_error` prefixes the result with `Error:`) and thinking blocks. Past thinking is treated as `reasoning_content`: it is kept on every turn when tools are present and dropped before the last user turn otherwise, as the model's encoding specifies. `cache_control`, `metadata` and `top_k` are ignored. The engine samples with temperature and top-p only.
+- `thinking: {type: "enabled"}` selects thinking mode, and `disabled` or absent selects chat mode. The model cannot cap its reasoning at a token count, so `budget_tokens` <= 4096 only lowers `reasoning_effort` to `low`. `output_config.effort` maps to the V4.1 effort levels.
+- `tool_choice`: `auto`; `none` withholds the tool schemas; `any` and `tool` add a closing system instruction and are best effort, not forced.
+- Responses carry thinking, text and tool_use blocks, with `stop_reason` set to `end_turn`, `max_tokens`, `stop_sequence` or `tool_use`. `usage.cache_read_input_tokens` is the prefix-cache hit, and `input_tokens` excludes it. When streaming, thinking and text are sent as they are generated. Tool calls are sent at the end as complete `input_json_delta`s.
+- `max_tokens` is clamped to the context that is left. A prompt that leaves no room gets `400 prompt is too long`. Errors use the `{"type":"error","error":{...}}` shape.
+
+To run Claude Code on the local model:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_AUTH_TOKEN=dummy                       # any value; nothing is checked
+export ANTHROPIC_MODEL=deepseek-v4.1-flash-reap
+export ANTHROPIC_SMALL_FAST_MODEL=deepseek-v4.1-flash-reap   # newer releases: ANTHROPIC_DEFAULT_HAIKU_MODEL
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1       # no telemetry or update checks
+export API_TIMEOUT_MS=1800000                           # the first turn prefills ~20K tokens of system prompt and tools
+claude
+```
+
+Start the server with a context large enough for an agent session, for example `SEQMAX=131072 ./start.sh`. Background requests from Claude Code (titles, summaries) queue behind the main request. Each one replaces the resident context, so the next main turn may pay a fresh prefill. Disabling nonessential traffic reduces how often that happens. `tests/anthropic_api_test.py --url http://127.0.0.1:8000` checks the endpoint against a running server.
+
 `build/v41_decode` is the single-prompt benchmark and debugging driver: `--chat`, `--ids-file`, `--repeat`, `--consistency`, `--score` (teacher-forced), `--json`.
 
 ## Correctness

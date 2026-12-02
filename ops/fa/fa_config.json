@@ -1,0 +1,18 @@
+{
+ "why": "F-A build config (docs/FA_RESULTS.md, docs/SPRINT_SCHEDULE.md milestone 1). Read by ops/fa/fa.py at every step and by ops/fa/run_fa.sh while it waits, so the coordinator can change it before the build starts without editing a running script. Changing K/name after `select` has run needs a fresh name (the build dir is keyed by the keep-set).",
+ "name": "FA206",
+ "k": 206,
+ "k_requested": 208,
+ "k_note": "K208 does not fit the A192 byte cap with any Q2_K-or-better mix: 208 x Q2_K = 96,698,434,560 B experts+router vs A192 96,161,034,240 B (+537 MB); 2 MXFP4 + 206 Q2_K = +1.11 GB, and the CUDA engine binds ONE expert format per layer (ExpertTab fmt13/fmt2), so MXFP4 and Q2_K experts cannot share a layer without a loader + moe_routed change. K206 all-Q2_K is the largest uniform K under the cap (392 MB spare -> at most one w2 Q3_K upgrade). To build K208 anyway (owner waiver of the byte cap): set k 208, name FA208, allow_over_cap true.",
+ "allow_over_cap": false,
+ "wait_for_s1": ["full_a", "full_b"],
+ "use_s1_bank": true,
+ "gptq_tokens": 98304,
+ "gptq_batch": 32,
+ "min_tokens": 256,
+ "damp": 0.01,
+ "nvme_floor_gib": 44,
+ "build_mem_max": "40G",
+ "l1_panels": ["dsml50k", "full_a", "full_b", "old_confirm"],
+ "bench": {"seqmax": 524288, "n": 256, "repeat": 3, "spec": 3}
+}

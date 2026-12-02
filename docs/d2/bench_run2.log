@@ -1,0 +1,85 @@
+[gpuq] d2-gate2 waiting: MemAvailable 107 GiB < 108
+[gpuq] d2-gate2 start 2026-11-23T17:45:47-05:00 rev 695e9ff
+[gate_d2] NVIDIA Thor, 20 SMs, smem/SM 228 KB
+  iq2_xxs: k_d2m MT1 126 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq2_xs: k_d2m MT1 127 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq1_m: k_d2m MT1 114 regs 0 B local 2 CTAs/SM, MT8 114 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+iq2_xxs: table 32768 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.281, max abs err 0.0153 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.281, max abs err 0.0153 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.281, max abs err 0.0153 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.281, max abs err 0.0153 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 10 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.8848, max abs err 0.0078 (0.00882 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.8848, max abs err 0.0078 (0.00882 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.8848, max abs err 0.0078 (0.00882 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.8848, max abs err 0.0078 (0.00882 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 7 / 40960 differ (informational)
+PASS
+[gate_d2] NVIDIA Thor, 20 SMs, smem/SM 228 KB
+  iq2_xxs: k_d2m MT1 126 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq2_xs: k_d2m MT1 127 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq1_m: k_d2m MT1 114 regs 0 B local 2 CTAs/SM, MT8 114 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+iq2_xs: table 65536 B host vs python: bit-exact
+  w1 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w3 2304x5120: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  w2 5120x2304: GPU decode vs python dequant: 0 / 11796480 differ bit-exact
+  GEMV k_d2m gate|up M=1 vs fp64 ref: rms 1.293, max abs err 0.0155 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2m gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h gate|up M=1 vs fp64 ref: rms 1.293, max abs err 0.0155 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2h gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2h vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS1 gate|up M=1 vs fp64 ref: rms 1.293, max abs err 0.0155 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS1 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS1 vs k_d2m outputs: 0 / 36864 differ (informational)
+  GEMV k_d2p.KS2 gate|up M=1 vs fp64 ref: rms 1.293, max abs err 0.0155 (0.012 rms), out of tol 0 / 36864 ok
+  GEMV k_d2p.KS2 gate|up M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV gate|up k_d2p.KS2 vs k_d2m outputs: 6 / 36864 differ (informational)
+  GEMV k_d2m down    M=1 vs fp64 ref: rms 0.896, max abs err 0.00781 (0.00871 rms), out of tol 0 / 40960 ok
+  GEMV k_d2m down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV k_d2h down    M=1 vs fp64 ref: rms 0.896, max abs err 0.00781 (0.00871 rms), out of tol 0 / 40960 ok
+  GEMV k_d2h down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2h vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS1 down    M=1 vs fp64 ref: rms 0.896, max abs err 0.00781 (0.00871 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS1 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS1 vs k_d2m outputs: 0 / 40960 differ (informational)
+  GEMV k_d2p.KS2 down    M=1 vs fp64 ref: rms 0.896, max abs err 0.00781 (0.00871 rms), out of tol 0 / 40960 ok
+  GEMV k_d2p.KS2 down    M=1..8 (MT=M and MT=8 units, scale modes 0/1, 32 cases) vs per-token MT=1: 0 differ bitwise ok
+  GEMV down    k_d2p.KS2 vs k_d2m outputs: 4 / 40960 differ (informational)
+PASS
+[gate_d2] NVIDIA Thor, 20 SMs, smem/SM 228 KB
+  iq2_xxs: k_d2m MT1 126 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq2_xs: k_d2m MT1 127 regs 0 B local 2 CTAs/SM, MT8 128 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+  iq1_m: k_d2m MT1 114 regs 0 B local 2 CTAs/SM, MT8 114 regs 2 CTAs/SM; k_d2h MT1 2 CTAs/SM, MT8 1 CTAs/SM (K=5120)
+stream read 512 MB: 189.3 GB/s
+q2_k(k_kqm) gate|up pool 372 MB:  M=1 192.2  GB/s
+q2_k(k_kqm) down    pool 186 MB:  M=1 192.9  GB/s
+iq2_xxs gate|up pool 292 MB:  m RT1 SM0 130.3  m RT1 SM1 153.8  m RT2 SM0 117.1  m RT2 SM1 137.4  p KS1 SM0 121.9  p KS1 SM1 137.5  p KS2 SM0 127.6  p KS2 SM1 144.1
+     M=2 m118.6/141.7 pKS1 114.7/129.2 pKS2 115.7/137.0  M=3 m123.5/139.9 pKS1 108.7/118.9 pKS2 110.4/136.4  M=4 m122.0/139.1 pKS1 109.6/130.2 pKS2 114.2/135.8  M=5 m120.5/134.3 pKS1 109.0/129.0 pKS2 113.8/135.7  M=6 m118.8/135.5 pKS1 108.1/128.2 pKS2 111.1/133.1  M=7 m118.1/132.1 pKS1 107.7/127.1 pKS2 108.8/129.8  M=8 m114.9/121.9 pKS1 108.1/119.1 pKS2 106.7/128.5  GB/s
+iq2_xxs down    pool 146 MB:  m RT1 SM0 121.1  m RT1 SM1 144.2  m RT2 SM0 120.6  m RT2 SM1 140.9  p KS1 SM0 129.4  p KS1 SM1 142.1  p KS2 SM0 116.0  p KS2 SM1 132.8
+     M=2 m111.1/136.1 pKS1 121.1/134.9 pKS2 107.2/125.9  M=3 m115.2/127.0 pKS1 112.0/125.1 pKS2 104.2/127.4  M=4 m114.2/126.7 pKS1 112.9/131.3 pKS2 103.4/126.8  M=5 m111.5/125.0 pKS1 112.6/132.0 pKS2 102.9/128.2  M=6 m110.8/122.8 pKS1 112.8/134.4 pKS2 105.0/127.7  M=7 m110.1/119.0 pKS1 109.8/131.5 pKS2 100.6/121.5  M=8 m105.5/112.1 pKS1 110.2/120.5 pKS2 96.2/119.8  GB/s
+iq2_xs gate|up pool 327 MB:  m RT1 SM0 152.3  m RT1 SM1 171.8  m RT2 SM0 139.8  m RT2 SM1 161.2  p KS1 SM0 134.1  p KS1 SM1 143.6  p KS2 SM0 132.6  p KS2 SM1 146.1
+     M=2 m145.1/157.4 pKS1 125.6/122.8 pKS2 132.4/127.7  M=3 m133.0/149.2 pKS1 116.5/112.0 pKS2 128.2/134.6  M=4 m131.3/148.0 pKS1 117.1/123.4 pKS2 130.6/134.9  M=5 m130.6/145.4 pKS1 119.4/122.7 pKS2 130.7/131.1  M=6 m128.5/143.8 pKS1 118.8/124.0 pKS2 129.4/130.9  M=7 m130.5/136.8 pKS1 121.4/109.8 pKS2 125.4/131.8  M=8 m125.4/144.1 pKS1 119.8/116.4 pKS2 127.4/129.6  GB/s
+iq2_xs down    pool 164 MB:  m RT1 SM0 145.1  m RT1 SM1 157.7  m RT2 SM0 146.5  m RT2 SM1 161.6  p KS1 SM0 139.2  p KS1 SM1 146.8  p KS2 SM0 124.3  p KS2 SM1 134.6
+     M=2 m134.0/140.2 pKS1 134.0/129.7 pKS2 126.5/120.6  M=3 m123.5/135.7 pKS1 123.8/119.2 pKS2 123.5/124.4  M=4 m118.4/129.8 pKS1 123.9/128.1 pKS2 122.5/123.1  M=5 m115.9/125.9 pKS1 119.2/124.2 pKS2 124.7/123.8  M=6 m114.2/124.5 pKS1 122.1/125.6 pKS2 121.0/123.4  M=7 m113.2/119.4 pKS1 126.4/111.1 pKS2 116.0/118.2  M=8 m106.5/117.2 pKS1 120.4/118.7 pKS2 118.3/118.4  GB/s
+iq1_m gate|up pool 248 MB:  m RT1 SM0 138.0  m RT1 SM1 133.6  m RT2 SM0 121.9  m RT2 SM1 135.4  p KS1 SM0 124.8  p KS1 SM1 122.5  p KS2 SM0 121.1  p KS2 SM1 127.3
+     M=2 m124.5/135.4 pKS1 120.7/116.9 pKS2 125.6/121.5  M=3 m127.5/134.4 pKS1 118.1/112.2 pKS2 122.8/115.7  M=4 m126.4/130.4 pKS1 117.6/117.5 pKS2 116.9/119.5  M=5 m125.3/128.6 pKS1 117.8/115.5 pKS2 120.6/116.7  M=6 m124.7/127.7 pKS1 118.1/114.6 pKS2 118.5/115.4  M=7 m123.8/125.2 pKS1 117.7/112.7 pKS2 118.9/116.4  M=8 m122.9/123.6 pKS1 116.4/114.6 pKS2 115.6/112.1  GB/s
+iq1_m down    pool 124 MB:  m RT1 SM0 131.5  m RT1 SM1 125.0  m RT2 SM0 127.0  m RT2 SM1 132.0  p KS1 SM0 132.7  p KS1 SM1 130.0  p KS2 SM0 115.1  p KS2 SM1 120.9
+     M=2 m117.5/120.5 pKS1 125.6/118.7 pKS2 117.1/111.8  M=3 m119.9/122.0 pKS1 124.6/117.9 pKS2 114.7/106.3  M=4 m112.6/118.9 pKS1 123.1/120.3 pKS2 109.7/110.1  M=5 m111.9/113.6 pKS1 121.8/116.7 pKS2 109.9/109.7  M=6 m109.0/111.6 pKS1 120.9/115.3 pKS2 110.6/107.1  M=7 m106.6/112.6 pKS1 121.5/112.9 pKS2 108.2/105.7  M=8 m103.3/107.0 pKS1 116.0/112.2 pKS2 107.3/104.8  GB/s
+PASS
+[gpuq] d2-gate2 rc=0 26 s

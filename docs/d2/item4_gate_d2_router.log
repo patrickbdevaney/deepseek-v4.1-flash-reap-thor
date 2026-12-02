@@ -1,0 +1,8 @@
+R1 all 384 resident, identity slots vs unmasked router: 0 of 9 widths differ bit-identical
+R2 288/384 resident, identity slots: 0 of 468 (w, idx) differ from the host reference, 0 non-resident picks bit-exact
+R3 telemetry ring (cap 50, 5 calls, wraps): 0 mismatching states; unmasked top-6 misses 114 / 468 (1.46 per token) ok
+R4 determinism (repeat, M rows vs M=1): 0 differ bitwise ok
+R2 288/384 resident, permuted slots: 0 of 468 (w, idx) differ from the host reference, 0 non-resident picks bit-exact
+R3 telemetry ring (cap 50, 5 calls, wraps): 0 mismatching states; unmasked top-6 misses 114 / 468 (1.46 per token) ok
+PASS
+router rc=0

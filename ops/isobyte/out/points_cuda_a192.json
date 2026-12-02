@@ -1,0 +1,95 @@
+{
+ "config": {
+  "runtime": "cuda",
+  "budget": "a192",
+  "envelope_gib": 117.0,
+  "reserve_gib": 8.0,
+  "overlay": true,
+  "drafter": true,
+  "vision": true,
+  "kv": "measured"
+ },
+ "fixed": {
+  "dense_path": 7201860320,
+  "dspark_drafter": 7932874632,
+  "vision": 970536960,
+  "kv_state_1m": 1782411427,
+  "runtime_reserve": 8589934592,
+  "total": 26477617931
+ },
+ "budget_bytes": 96161034240,
+ "uniform": [
+  {
+   "n_keep": 384,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.4129041883680555,
+   "budget_bytes": 96161034240,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 320,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.6959483506944444,
+   "budget_bytes": 96161034240,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 288,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.884644458912037,
+   "budget_bytes": 96161034240,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 256,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.1205145941840278,
+   "budget_bytes": 96161034240,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 224,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.423776196676587,
+   "budget_bytes": 96161034240,
+   "fits": true,
+   "lo": "KT2",
+   "hi": "Q2_K",
+   "layers_hi": 23,
+   "expert_bytes": 95622266880,
+   "used_bytes": 95714088960,
+   "slack_bytes": 446945280,
+   "avg_bpw": 2.4125,
+   "decode_expert_bytes_per_token": 2561310720,
+   "envelope": {
+    "resident_total": 122191706891,
+    "envelope": 125627793408,
+    "margin": 3436086517
+   }
+  },
+  {
+   "n_keep": 192,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.828125,
+   "budget_bytes": 96161034240,
+   "fits": true,
+   "lo": "Q2_K",
+   "hi": "Q2_K/Q3_K",
+   "layers_hi": 30,
+   "expert_bytes": 96082329600,
+   "used_bytes": 96161034240,
+   "slack_bytes": 0,
+   "avg_bpw": 2.828125,
+   "decode_expert_bytes_per_token": 3002572800,
+   "envelope": {
+    "resident_total": 122638652171,
+    "envelope": 125627793408,
+    "margin": 2989141237
+   }
+  }
+ ]
+}

@@ -1,3 +1,4 @@
+#include <sstream>
 // v41_model.cu — weights, state and the layer forward. The forward follows inference/model.py
 // line by line; each block below names the reference code it reproduces.
 #include "v41_model.h"
@@ -211,6 +212,162 @@ int bind_experts(const Store& S, const std::string& ep, const std::function<std:
     return E;
 }
 
+// D2 integration item 2/3/5: a layer's routed experts as typed pools (thor.json "pools" or the V41_D2_SIDECAR spec).
+//   "pools": {"<L>": {"n_slots": S, "pools": [ {"lo": a, "hi": b, "q13": QT, "q2": QT,
+//                                               "split13": R, "lo13": D2QT, "split2": R, "lo2": D2QT,   (tier rungs only)
+//                                               "src": {"w1": {"t": NAME, "first": k}, "w1s": .., "w3": .., "w3s": ..,
+//                                                       "w2": .., "w2s": .., "w1.lo": .., "w3.lo": .., "w2.lo": ..}} ]}}
+// QT: Q2_K | Q3_K (stacked ggml blocks, repacked in place for k_kqm) | MXFP4_SRC (weight + scale) | D2_IQ2_XXS |
+// D2_IQ2_XS | D2_IQ1_M ([n, d2 bytes], d2_convert.py). A rung pass (split > 0): the K-quant hi part (w1/w3: split
+// rows; w2: split columns) under "w1"/"w3"/"w2", the D2 rest under "*.lo". Slot e of the pool is stacked index
+// first + (e - lo) of its tensors. The D2 tables are the build's own "d2.table.<fmt>" tensors.
+static int d2_fmt_id(const std::string& q) {
+    if (q == "D2_IQ2_XXS") return 0;
+    if (q == "D2_IQ2_XS") return 1;
+    if (q == "D2_IQ1_M") return 2;
+    return -1;
+}
+static const char* D2_FMT_NAME[3] = {"iq2_xxs", "iq2_xs", "iq1_m"};
+static void bind_pools(Model& m, int L, const nlohmann::json& spec, bool hw, Experts& ex) {
+    const std::string p = "layers." + std::to_string(L) + ".";
+    auto get = [&](const std::string& n) -> const DevT& {
+        if (m.d2side && m.d2side->has(n)) return m.d2side->get(n);
+        return m.store->get(n);
+    };
+    const int S = spec.at("n_slots").get<int>();
+    const auto& pools = spec.at("pools");
+    if (S <= 0 || S > 512) throw std::runtime_error(p + "pools: n_slots out of range");
+    if ((int)pools.size() > v41k::MAX_POOLS) throw std::runtime_error(p + "pools: more than MAX_POOLS pools");
+    std::vector<const void*> tab(9 * (size_t)S, nullptr);   // w1 w1s w3 w3s w2 w2s w1b w3b w2b
+    static std::set<std::pair<const void*, int>> repacked;   // stacked K-quant expert matrices already in kq_mma layout
+    if (!v41k::kq_mma()) throw std::runtime_error(p + "pools: K-quant pools need the kq_mma layout (V41_KQ_MMA != 0)");
+    static void* tmp = nullptr; static size_t tcap = 0;
+    auto table_of = [&](int F) -> const void* {
+        const DevT& t = get(std::string("d2.table.") + D2_FMT_NAME[F]);
+        if (t.nbytes != (size_t)v41k::d2_tab_bytes_of(F)) throw std::runtime_error(std::string("d2.table.") + D2_FMT_NAME[F] + ": bad size");
+        static std::set<int> warned;
+        const std::vector<uint32_t> hostT = v41k::d2_table_host(F);
+        std::vector<uint32_t> dev(hostT.size());
+        CK(cudaMemcpy(dev.data(), t.p, t.nbytes, cudaMemcpyDefault));
+        if (dev != hostT && !warned.count(F)) {
+            warned.insert(F);
+            fprintf(stderr, "[d2] d2.table.%s differs from the compiled v41_d2_grids.h levels: serving the BUILD's table\n", D2_FMT_NAME[F]);
+        }
+        return t.p;
+    };
+    int cover = 0;
+    ex.tab.n_pools = 0;
+    for (const auto& P : pools) {
+        v41k::ExpertPool Pl;
+        Pl.lo = P.at("lo").get<int>(); Pl.hi = P.at("hi").get<int>();
+        if (Pl.lo != cover || Pl.hi <= Pl.lo || Pl.hi > S) throw std::runtime_error(p + "pools: ranges must tile [0, n_slots) in order");
+        cover = Pl.hi;
+        const auto& src = P.at("src");
+        auto tens = [&](const std::string& k) -> std::pair<const DevT*, int> {
+            if (!src.contains(k)) throw std::runtime_error(p + "pools: pool [" + std::to_string(Pl.lo) + "," + std::to_string(Pl.hi) + ") lacks src." + k);
+            const auto& s2 = src.at(k);
+            const DevT& t = get(s2.at("t").get<std::string>());
+            const int first = s2.value("first", 0);
+            if (t.shape.empty() || first < 0 || first + (Pl.hi - Pl.lo) > t.shape[0])
+                throw std::runtime_error(p + "pools: " + s2.at("t").get<std::string>() + " has too few stacked experts");
+            return {&t, first};
+        };
+        // bind one projection (j: 0 w1, 1 w3, 2 w2) part: hi/whole (slot 2j, scale 2j+1) or lo (slot 6 + j)
+        auto bind = [&](int j, const std::string& q, int rows, int K, bool lo_part) {
+            const char* nm[3] = {"w1", "w3", "w2"};
+            const std::string key = std::string(nm[j]) + (lo_part ? ".lo" : "");
+            auto [t, first] = tens(key);
+            const size_t stride = t->nbytes / t->shape[0];
+            const int F = d2_fmt_id(q);
+            const DevT* sc = nullptr;
+            if (F >= 0) {
+                if (stride != v41k::d2_bytes_of(F, rows, K)) throw std::runtime_error(p + key + ": D2 bytes per expert do not match " + q);
+                if (stride % 16) throw std::runtime_error(p + key + ": D2 expert stride not 16-byte aligned");
+            } else if (q == "Q2_K" || q == "Q3_K") {
+                const int bits = q == "Q2_K" ? 2 : 3, bb = bits == 2 ? 84 : 110;
+                if (stride != (size_t)rows * (K / 256) * bb || rows % 16 || K % 256) throw std::runtime_error(p + key + ": row bytes do not match " + q);
+                if ((uintptr_t)t->p % 16 || stride % 16) throw std::runtime_error(p + key + ": not 16-byte aligned for kq_mma");
+                if (stride > tcap) { if (tmp) cudaFree(tmp); CK(cudaMalloc(&tmp, stride)); tcap = stride; }
+                for (int e = Pl.lo; e < Pl.hi; ++e) {
+                    const int se = first + e - Pl.lo;
+                    if (repacked.insert({t->p, se}).second) v41k::kq_mma_repack((uint8_t*)t->p + (size_t)se * stride, rows, K, bits, tmp, 0);
+                }
+                CK(cudaDeviceSynchronize());
+            } else if (q == "MXFP4_SRC") {
+                if (stride != (size_t)rows * K / 2) throw std::runtime_error(p + key + ": MXFP4_SRC shape mismatch");
+                sc = tens(std::string(nm[j]) + "s").first;
+            } else throw std::runtime_error(p + key + ": unknown pool qtype '" + q + "' (thor_format.md obligation 1)");
+            for (int e = Pl.lo; e < Pl.hi; ++e) {
+                const int se = first + e - Pl.lo;
+                const size_t slot = lo_part ? 6 + j : 2 * j;
+                tab[slot * S + e] = (const char*)t->p + (size_t)se * stride;
+                if (sc) tab[(slot + 1) * S + e] = (const char*)sc->p + (size_t)se * (sc->nbytes / sc->shape[0]);
+            }
+        };
+        auto fmt_of = [&](const std::string& q, v41k::ExpertFmt& f, int& bits) {
+            const int F = d2_fmt_id(q);
+            if (F >= 0) { f = v41k::ExpertFmt::D2; bits = F; }
+            else if (q == "Q2_K") { f = v41k::ExpertFmt::KQ; bits = 2; }
+            else if (q == "Q3_K") { f = v41k::ExpertFmt::KQ; bits = 3; }
+            else if (q == "MXFP4_SRC") { f = hw ? v41k::ExpertFmt::MXFP4_HW : v41k::ExpertFmt::MXFP4; bits = 4; }
+            else throw std::runtime_error(p + "pools: unknown qtype '" + q + "'");
+        };
+        const std::string q13 = P.at("q13").get<std::string>(), q2 = P.at("q2").get<std::string>();
+        const int s13 = P.value("split13", 0), s2 = P.value("split2", 0);
+        fmt_of(q13, Pl.fmt13, Pl.bits13);
+        fmt_of(q2, Pl.fmt2, Pl.bits2);
+        if (s13 > 0) {                                   // gate|up rung: hi = q13 (K-quant) rows [0, s13), lo = lo13
+            if (Pl.fmt13 != v41k::ExpertFmt::KQ || s13 % 256 || s13 >= MOE_INTER) throw std::runtime_error(p + "pools: bad gate|up rung");
+            const std::string lq = P.at("lo13").get<std::string>(); Pl.lo13 = d2_fmt_id(lq);
+            if (Pl.lo13 < 0) throw std::runtime_error(p + "pools: rung lo13 must be a D2 qtype");
+            Pl.fmt13 = v41k::ExpertFmt::RUNG; Pl.r13 = s13; Pl.tab13 = table_of(Pl.lo13);
+            bind(0, q13, s13, DIM, false); bind(1, q13, s13, DIM, false);
+            bind(0, lq, MOE_INTER - s13, DIM, true); bind(1, lq, MOE_INTER - s13, DIM, true);
+        } else {
+            if (Pl.fmt13 == v41k::ExpertFmt::D2) Pl.tab13 = table_of(Pl.bits13);
+            bind(0, q13, MOE_INTER, DIM, false); bind(1, q13, MOE_INTER, DIM, false);
+        }
+        if (s2 > 0) {                                    // down rung: hi = q2 columns [0, s2), lo = lo2
+            if (Pl.fmt2 != v41k::ExpertFmt::KQ || s2 % 256 || s2 >= MOE_INTER) throw std::runtime_error(p + "pools: bad down rung");
+            const std::string lq = P.at("lo2").get<std::string>(); Pl.lo2 = d2_fmt_id(lq);
+            if (Pl.lo2 < 0) throw std::runtime_error(p + "pools: rung lo2 must be a D2 qtype");
+            Pl.fmt2 = v41k::ExpertFmt::RUNG; Pl.r2 = s2; Pl.tab2 = table_of(Pl.lo2);
+            bind(2, q2, DIM, s2, false); bind(2, lq, DIM, MOE_INTER - s2, true);
+        } else {
+            if (Pl.fmt2 == v41k::ExpertFmt::D2) Pl.tab2 = table_of(Pl.bits2);
+            bind(2, q2, DIM, MOE_INTER, false);
+        }
+        ex.tab.pools[ex.tab.n_pools++] = Pl;
+    }
+    if (cover != S) throw std::runtime_error(p + "pools: ranges do not cover n_slots");
+    ex.tab.kq_mma = true;
+    ex.tab.fmt13 = ex.tab.fmt2 = v41k::ExpertFmt::KQ;      // ignored with pools
+    ex.n_routed = S;
+    CK(cudaMalloc(&ex.dev_tables, tab.size() * sizeof(void*)));
+    CK(cudaMemcpy(ex.dev_tables, tab.data(), tab.size() * sizeof(void*), cudaMemcpyHostToDevice));
+    const uint8_t* const* T = (const uint8_t* const*)ex.dev_tables;
+    ex.tab.w1 = T; ex.tab.w1s = T + S; ex.tab.w3 = T + 2 * S; ex.tab.w3s = T + 3 * S; ex.tab.w2 = T + 4 * S; ex.tab.w2s = T + 5 * S;
+    ex.tab.w1b = T + 6 * S; ex.tab.w3b = T + 7 * S; ex.tab.w2b = T + 8 * S;
+}
+
+// telemetry rings (V41_ROUTE_TELE=CAP): per D2 layer the unmasked top-6 rows of the last CAP tokens; written to
+// $V41_ROUTE_TELE_OUT at exit as {int32 L, int32 cap, int32 head, int32 ring[cap][6]} per layer
+struct TeleRing { int L; int cap; int* ring; int* head; };
+static std::vector<TeleRing>& tele_rings() { static std::vector<TeleRing> v; return v; }
+static void tele_dump() {
+    const char* out = getenv("V41_ROUTE_TELE_OUT");
+    if (!out || tele_rings().empty()) return;
+    FILE* f = fopen(out, "wb"); if (!f) return;
+    for (const auto& r : tele_rings()) {
+        std::vector<int> h((size_t)r.cap * v41::N_ACT); int head = 0;
+        if (cudaMemcpy(h.data(), r.ring, h.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+        cudaMemcpy(&head, r.head, 4, cudaMemcpyDeviceToHost);
+        const int hdr[3] = {r.L, r.cap, head};
+        fwrite(hdr, 4, 3, f); fwrite(h.data(), 4, h.size(), f);
+    }
+    fclose(f);
+}
+
 void bind_layer(Model& m, int L, bool hw) {
     const Store& S = *m.store;
     LayerW& w = m.layers[L];
@@ -254,9 +411,36 @@ void bind_layer(Model& m, int L, bool hw) {
     }
     w.hc_attn_fn = f32("hc_attn_fn"); w.hc_attn_base = f32("hc_attn_base"); w.hc_attn_scale = f32("hc_attn_scale");
     w.hc_ffn_fn = f32("hc_ffn_fn"); w.hc_ffn_base = f32("hc_ffn_base"); w.hc_ffn_scale = f32("hc_ffn_scale");
-    w.gate_w = b16("ffn.gate.weight"); w.gate_bias = f32("ffn.gate.bias"); w.gate_bias_vl = S.opt<float>(p + "ffn.gate.bias_vl");
+    // D2 pools for this layer? (thor.json "pools" or the sidecar spec)
+    std::shared_ptr<nlohmann::json> pj;
+    if (!m.pools_json.empty()) {
+        auto all = nlohmann::json::parse(m.pools_json);
+        if (all.contains(std::to_string(L))) pj = std::make_shared<nlohmann::json>(all[std::to_string(L)]);
+    }
+    const Store& G = (pj && m.d2side && m.d2side->has(p + "ffn.gate.weight")) ? *m.d2side : S;   // the gate: sidecar first
+    w.gate_w = G.p<uint16_t>(p + "ffn.gate.weight"); w.gate_bias = G.p<float>(p + "ffn.gate.bias");
+    w.gate_bias_vl = G.opt<float>(p + "ffn.gate.bias_vl");
+    const int gate_rows_all = (int)G.get(p + "ffn.gate.weight").shape[0];
+    if (const char* sd = getenv("V41_S6_SIDECAR")) {        // S6 (docs/S6_PLAN.md): selection-bias deltas, never in the build
+        static std::string s6txt;
+        if (s6txt.empty()) s6txt = st::read_file(std::string(sd) + "/s6.json");
+        const auto j6 = nlohmann::json::parse(s6txt);
+        const std::string Ls = std::to_string(L);
+        if (w.gate_bias && j6.contains("bias_delta") && j6["bias_delta"].contains(Ls)) {
+            const auto dv = j6["bias_delta"][Ls].get<std::vector<float>>();
+            if ((int)dv.size() != gate_rows_all) throw std::runtime_error("S6 sidecar: layer " + Ls + " bias_delta size mismatch");
+            std::vector<float> hb(gate_rows_all);
+            cudaMemcpy(hb.data(), w.gate_bias, sizeof(float) * gate_rows_all, cudaMemcpyDeviceToHost);
+            for (int i = 0; i < gate_rows_all; ++i) hb[i] += dv[i];
+            float* nb = nullptr;                              // a fresh buffer: the store's own bias stays untouched
+            if (cudaMalloc(&nb, sizeof(float) * gate_rows_all) != cudaSuccess) throw std::runtime_error("S6 sidecar: cudaMalloc");
+            cudaMemcpy(nb, hb.data(), sizeof(float) * gate_rows_all, cudaMemcpyHostToDevice);
+            w.gate_bias = nb;
+            if (L == 0 || getenv("V41_S6_VERBOSE")) fprintf(stderr, "[engine] S6 sidecar: selection-bias deltas applied (layer %d)\n", L);
+        }
+    }
     if (!getenv("V41_ROUTER_NOPERM"))
-        v41k::router_permute(const_cast<uint16_t*>(w.gate_w), (int)S.get(p + "ffn.gate.weight").shape[0], DIM, 0);
+        v41k::router_permute(const_cast<uint16_t*>(w.gate_w), gate_rows_all, DIM, 0);
     lin("ffn.shared_experts.w1", w.sh_w1, w.sh_w1s);
     lin("ffn.shared_experts.w2", w.sh_w2, w.sh_w2s);
     lin("ffn.shared_experts.w3", w.sh_w3, w.sh_w3s);
@@ -290,6 +474,39 @@ void bind_layer(Model& m, int L, bool hw) {
             return T[n]["qtype"].get<std::string>();
         };
     }
+    if (pj) {
+        bind_pools(m, L, *pj, hw, w.ex);
+        const int E = w.ex.n_routed;
+        // resident mask over the gate's rows (item 4): slot_of [gate rows] I32; absent = rows are the slots
+        if (G.has(p + "ffn.gate.slot_of")) {
+            const DevT& so = G.get(p + "ffn.gate.slot_of");
+            if (so.nbytes != (size_t)gate_rows_all * 4) throw std::runtime_error(p + "ffn.gate.slot_of: expected I32 [gate rows]");
+            std::vector<int> h(gate_rows_all);
+            CK(cudaMemcpy(h.data(), so.p, so.nbytes, cudaMemcpyDefault));
+            std::vector<int> seen(E, 0); int nres = 0;
+            for (int r = 0; r < gate_rows_all; ++r) {
+                if (h[r] < 0) continue;
+                if (h[r] >= E || seen[h[r]]++) throw std::runtime_error(p + "ffn.gate.slot_of: slots must be unique and < n_slots");
+                ++nres; w.slots_are_rows &= h[r] == r;
+            }
+            if (nres != E) throw std::runtime_error(p + "ffn.gate.slot_of: " + std::to_string(nres) + " resident rows != n_slots " + std::to_string(E));
+            if (getenv("V41_ROUTER_NOPERM")) throw std::runtime_error(p + "a resident mask needs the permuted gate (unset V41_ROUTER_NOPERM)");
+            w.gate_rows = gate_rows_all;
+            w.rmask.slot_of = (const int*)so.p;
+            static const int tele = [] { const char* e = getenv("V41_ROUTE_TELE"); return e ? atoi(e) : 0; }();
+            if (tele > 0) {
+                CK(cudaMalloc(&w.rmask.ring, (size_t)tele * N_ACT * 4)); CK(cudaMemset(w.rmask.ring, 0xff, (size_t)tele * N_ACT * 4));
+                CK(cudaMalloc(&w.rmask.head, 4)); CK(cudaMemset(w.rmask.head, 0, 4));
+                w.rmask.cap = tele;
+                w.rmask.ring_masked = getenv("V41_ROUTE_TELE_MASKED") ? 1 : 0;   // S6: record the masked picks (rows)
+                if (tele_rings().empty()) atexit(tele_dump);
+                tele_rings().push_back({L, tele, w.rmask.ring, w.rmask.head});
+            }
+        } else if (gate_rows_all != E) throw std::runtime_error(p + "pooled layer: gate rows != n_slots and no ffn.gate.slot_of");
+        m.n_routed = E;
+        w.ex.tab.heal_gain = (m.d2side && m.d2side->has(p + "ffn.heal_gain")) ? m.d2side->p<float>(p + "ffn.heal_gain") : S.opt<float>(p + "ffn.heal_gain");
+        return;
+    }
     const int E = bind_experts(S, ep, qtype_of, hw, MOE_INTER, w.ex);
     if (S.get(p + "ffn.gate.weight").shape[0] != E)
         throw std::runtime_error(p + "router rows != expert count (REAP surgery must prune the router too)");
@@ -307,6 +524,10 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
         auto want_ov = [&](const std::string& n) {
             if (n.compare(0, 7, "layers.") != 0) return false;
             const int L = atoi(n.c_str() + 7);
+            if (const char* sk = getenv("V41_OVERLAY_SKIP")) {    // diagnostic: comma list of name substrings kept FP8
+                std::stringstream ss(sk); std::string t;
+                while (std::getline(ss, t, ',')) if (!t.empty() && n.find(t) != std::string::npos) return false;
+            }
             return L >= o.layer_lo && L <= o.layer_hi;
         };
         m.overlay.reset(new Store(o.overlay_dir, want_ov, rename));
@@ -347,6 +568,21 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
     }
     if (m.overlay) m.quant_format += " + NVFP4 dense overlay (" + std::to_string(ov_bases.size()) + " tensors, " +
                                      std::to_string(m.overlay->gib()).substr(0, 5) + " GiB)";
+    // D2 pools: the build's own thor.json "pools", or a sidecar (V41_D2_SIDECAR=DIR: pools.json + safetensors)
+    if (const char* side = getenv("V41_D2_SIDECAR")) {
+        const std::string sd = side;
+        m.pools_json = st::read_file(sd + "/pools.json");
+        auto want_side = [&](const std::string& n) {
+            if (n.compare(0, 7, "layers.") != 0) return true;                   // d2.table.*
+            const int L = atoi(n.c_str() + 7);
+            return L >= o.layer_lo && L <= o.layer_hi;
+        };
+        m.d2side.reset(new Store(sd, want_side));
+        m.quant_format += " + D2 sidecar " + sd + " (" + std::to_string(m.d2side->gib()).substr(0, 5) + " GiB)";
+    } else if (!m.store->thor_json().empty()) {
+        const auto j = nlohmann::json::parse(m.store->thor_json());
+        if (j.contains("pools")) { m.pools_json = j["pools"].dump(); m.quant_format += " + D2 pools"; }
+    }
     m.layers.assign(N_LAYERS, LayerW{}); m.loaded.assign(N_LAYERS, false);
     for (int L = o.layer_lo; L <= o.layer_hi; ++L) { bind_layer(m, L, o.mxfp4_hw); m.loaded[L] = true; }
     if (o.embed_head) {
@@ -588,6 +824,13 @@ static void route_dump(int L, const int* ridx, int M, cudaStream_t st) {
     fwrite(hdr, 4, 2, f); fwrite(h.data(), 4, h.size(), f); fflush(f);
 }
 
+// router rows (a D2 build's gate covers every expert, resident or not) and the E route_budget's scores are laid out with
+static int gate_e(const LayerW& w) { return w.gate_rows ? w.gate_rows : w.ex.n_routed; }
+static int budget_e(const LayerW& w) {
+    // route_budget re-ranks raw scores by ROW and knows no mask: not composed with a resident mask yet
+    if (w.gate_rows) throw std::runtime_error("route_budget (S7) is not supported on a masked (D2 384-row) router");
+    return gate_e(w);
+}
 // MoE.forward: router (bias_vl on image rows), routed experts in ascending order, + shared
 static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float* out, cudaStream_t st, bool xq_ready = false) {
     const int M = R.M;
@@ -596,8 +839,9 @@ static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float*
         CK(cudaEventRecord(s.ev_fork, st)); CK(cudaStreamWaitEvent(s.side, s.ev_fork, 0));
         v41k::moe_shared(s.sh_o, s.xq, s.xs, w.sh_w1, w.sh_w1s, w.sh_w3, w.sh_w3s, w.sh_w2, w.sh_w2s, M, s.sh_scratch, s.side);
         CK(cudaEventRecord(s.ev_join, s.side));
-        v41k::router(s.rw, s.ridx, x, w.gate_w, w.gate_bias, w.gate_bias_vl, R.img, M, w.ex.n_routed, route_topk(), ROUTE_SCALE, st, s.rscr);
-        if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, w.ex.n_routed, route_topk(), s.route_budget, ROUTE_SCALE, st);
+        v41k::router(s.rw, s.ridx, x, w.gate_w, w.gate_bias, w.gate_bias_vl, R.img, M, gate_e(w), route_topk(), ROUTE_SCALE, st, s.rscr,
+                     w.rmask.slot_of ? &w.rmask : nullptr);
+        if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, budget_e(w), route_topk(), s.route_budget, ROUTE_SCALE, st);
         route_dump(w.L, s.ridx, M, st);
         // A3e (default on, V41_COMBINE_ADD=0 disables; q8: ids identical, AR +0.8%): the combine adds the shared expert itself -- no memset, no add launch
         static const bool cadd = [] { const char* e = getenv("V41_COMBINE_ADD"); return !(e && *e == '0'); }();
@@ -611,8 +855,9 @@ static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float*
         v41k::add_bf16(out, s.sh_o, (size_t)M * DIM, st);
         return;
     }
-    v41k::router(s.rw, s.ridx, x, w.gate_w, w.gate_bias, w.gate_bias_vl, R.img, M, w.ex.n_routed, route_topk(), ROUTE_SCALE, st, s.rscr);
-    if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, w.ex.n_routed, route_topk(), s.route_budget, ROUTE_SCALE, st);
+    v41k::router(s.rw, s.ridx, x, w.gate_w, w.gate_bias, w.gate_bias_vl, R.img, M, gate_e(w), route_topk(), ROUTE_SCALE, st, s.rscr,
+                 w.rmask.slot_of ? &w.rmask : nullptr);
+    if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, budget_e(w), route_topk(), s.route_budget, ROUTE_SCALE, st);
     route_dump(w.L, s.ridx, M, st);
     if (!xq_ready) v41k::act_quant_fp8(s.xq, s.xs, x, M, DIM, st);
     cudaMemsetAsync(out, 0, (size_t)M * DIM * 4, st);

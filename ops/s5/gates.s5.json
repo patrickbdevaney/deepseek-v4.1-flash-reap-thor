@@ -1,0 +1,27 @@
+{
+ "why": "S5 solver + S2-lite gates (docs/S5_GATES.md). Registered 2026-11-24 before any solver run or S2-lite measurement. Amendments only as dated lines in docs/S5_GATES.md with a reason; values here are never edited.",
+ "expert_bytes_cap": 97564262400,
+ "cap_source": "V41 Flash combined arms compression Thor.md section 3.1 row 15; the 384 router rows are row 9, outside the cap",
+ "solver": {
+  "SG1_bytes": "sum of quant.expert_bytes over resident experts <= cap, and == the writer's on-disk thor.json expert_bytes after a build",
+  "SG2_guards": "every super-expert resident at MXFP4; every position-protect entry, A192 keep-set member and per-layer top-32 by S1 toolcall and by S1 multilingual saliency resident; K_L >= 256 in L30-39, >= 192 elsewhere; pools per layer <= 8",
+  "SG3_caps": "predicted kl per bucket <= the A192 build's prediction on the same proxy, in all 14 buckets",
+  "SG4_dominance": "objective at K288 <= the ledger hand mix (2 MXFP4 / 4 Q2_K / 8 IQ2_XS / 110 IQ2_XXS / 164 IQ1_M per layer, ranked by the same proxy) at <= the same bytes",
+  "SG5_gap": "(primal - best Lagrangian dual bound) / primal <= 0.005",
+  "SG6_exact": "matches brute force on 20 random small instances to within the duality gap, and never violates a constraint there; rerun gives the same allocation sha",
+  "tie": "K candidates whose predicted objective is within 1% (relative) of the best: the larger K",
+  "status": "the proxy is a SEED (pooled Spearman 0.36, within-bucket 0.78 on 14 prune-only arms; gamma from ONE quant pair; S1-bucket kappas are mapped, not fitted). It never decides K: S2-lite does"
+ },
+ "s2lite": {
+  "arms": "U256, U288, U312 at <= cap, each solved at its own K; FA206 (measured anchor, real build); optional ledger288 (the hand mix) and U320x (over cap, reference only, cannot be picked)",
+  "U320": "infeasible: all-IQ1_M fits at most 315.07/layer, with the 77 super-experts at MXFP4 at most 312.3; see docs/S5_GATES.md",
+  "rows": "S1 held-out rows of dsml50k, full_a, full_b + the 26 s10 confirm rows, identical for every arm, reported in session order",
+  "cap_per_bucket": "per bucket, paired d kl32 (arm - FA206) 95% row-cluster CI lower bound <= 0; multilingual (old and s1, pooled) mean kl32 <= 1.0",
+  "min_rows": "a bucket with < 4 rows is reported but cannot pass or fail a cap alone (S1 held-out multilingual has 3 rows, toolcall 4 + 9 in dsml50k)",
+  "pick": "lowest overall kl32 among arms meeting every cap",
+  "tie": "paired d kl32 CI between two arms contains 0: the larger K",
+  "g1_report": "also report overall kl32 CI hi vs the plan's 0.35 bar and the S2 fit exponent; not part of the K rule",
+  "fallback": "no arm meets the caps but FA206 is valid: FA206 is v1 (runbook). Harness invalid (gate below fails): no K decision",
+  "harness_validity": "the fa_fq arm (FA206's allocation and keep-set through the S2 fake-quant path, K-quants read from the built FA206 bytes) must equal the real FA206 arm: |d kl32| <= 0.005 overall on the same rows. The IQ path is checked separately: dequant(D2 bytes of the writer) == the fake-quant weights, bitwise"
+ }
+}

@@ -55,6 +55,9 @@ if want "$1" nvm_bench; then $NVCC tools/nvm_bench.cu $LIBS -o build/nvm_bench; 
 if want "$1" router_bench; then $NVCC tools/router_bench.cu $KOBJ $LIBS -o build/router_bench; echo "built build/router_bench"; fi
 if want "$1" gate_gumbel; then $NVCC tests/gate_gumbel.cu $KOBJ $LIBS -o build/gate_gumbel; echo "built build/gate_gumbel"; fi
 if want "$1" gate_vision; then $NVCC tests/gate_vision.cu $KOBJ $LIBS -o build/gate_vision; echo "built build/gate_vision"; fi
+if want "$1" gate_d2_pool; then $NVCC -I kernels/v41 tests/gate_d2_pool.cu $KOBJ $LIBS -o build/gate_d2_pool; echo "built build/gate_d2_pool"; fi
+if want "$1" gate_d2_router; then $NVCC -Xcompiler -ffp-contract=off tests/gate_d2_router.cu $KOBJ $LIBS -o build/gate_d2_router; echo "built build/gate_d2_router"; fi
+if want "$1" gate_d2; then $NVCC -I kernels/v41 tests/gate_d2.cu $LIBS -o build/gate_d2; echo "built build/gate_d2"; fi
 if want "$1" gate_cnq_cl; then $NVCC tests/gate_cnq_cl.cu $KOBJ $LIBS -o build/gate_cnq_cl; echo "built build/gate_cnq_cl"; fi
 
 # CPU gates

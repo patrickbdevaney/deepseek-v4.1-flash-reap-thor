@@ -1,0 +1,24 @@
+a0k: nospec md5 a4e3f60abff4 19.25 tok/s
+   K=1 20.50 tok/s, 1.67 tok/verify, identical=True 
+   K=2 21.68 tok/s, 1.88 tok/verify, identical=True 
+   K=3 24.00 tok/s, 2.25 tok/verify, identical=True 
+   K=4 23.69 tok/s, 2.25 tok/verify, identical=True 
+a0: nospec md5 84f391ed0411 18.18 tok/s
+   K=1 18.50 tok/s, 1.62 tok/verify, identical=True 
+   K=2 20.82 tok/s, 1.96 tok/verify, identical=True 
+   K=3 20.07 tok/s, 1.96 tok/verify, identical=True 
+   K=4 20.26 tok/s, 2.00 tok/verify, identical=True 
+a1: nospec md5 a4e3f60abff4 17.95 tok/s
+   K=1 18.75 tok/s, 1.67 tok/verify, identical=True 
+   K=2 19.98 tok/s, 2.00 tok/verify, identical=True 
+   K=3 21.21 tok/s, 2.31 tok/verify, identical=True 
+   K=4 21.66 tok/s, 2.25 tok/verify, identical=True 
+a2: nospec md5 4ea3298883f0 18.16 tok/s
+   K=1 19.32 tok/s, 1.69 tok/verify, identical=True 
+   K=2 19.90 tok/s, 1.90 tok/verify, identical=True 
+   K=3 20.01 tok/s, 1.95 tok/verify, identical=True 
+   K=4 21.57 tok/s, 2.27 tok/verify, identical=True 
+a2r: ids md5 4ea3298883f0; deterministic=True, consistency_checked=16, consistency_gross=0, consistency_near_tie=0
+arm 1 vs arm 0k (pooled split + 384-row masked router vs the k_kqm control): md5-IDENTICAL
+telemetry: 44000 token-layers, unmasked top-6 outside the resident 192: 0.301 of picks
+PASS

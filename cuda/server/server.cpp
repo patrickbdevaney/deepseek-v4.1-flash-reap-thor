@@ -12,6 +12,8 @@
 //   GET  /v1/models
 //   POST /v1/chat/completions   streaming and non-streaming; tools; thinking blocks
 //   POST /v1/completions        raw prompt in, text out
+//   POST /v1/messages           Anthropic Messages API (Claude Code via ANTHROPIC_BASE_URL); same prompt path
+//   POST /v1/messages/count_tokens
 //
 // CONCURRENCY IS DELIBERATELY ONE-AT-A-TIME. The engine owns a single KV cache sized for one
 // context, and on this box that is the right shape: a 122 GiB unified-memory part running a 12.26
@@ -136,11 +138,12 @@ static std::string rand_id() {
 
 // Stop strings are a text-level concept; the engine works in tokens. Rather than pretend otherwise,
 // the check runs on the decoded text as it accumulates and truncates there.
-static bool hit_stop(const std::string& text, const std::vector<std::string>& stops, size_t& cut) {
+static bool hit_stop(const std::string& text, const std::vector<std::string>& stops, size_t& cut,
+                     std::string* which = nullptr) {
     for (const auto& s : stops) {
         if (s.empty()) continue;
         const size_t p = text.find(s);
-        if (p != std::string::npos) { cut = p; return true; }
+        if (p != std::string::npos) { cut = p; if (which) *which = s; return true; }
     }
     return false;
 }
@@ -149,6 +152,8 @@ struct RunResult {
     std::string raw;                 // the full completion text
     dsv4srv::GenStats stats;
     std::vector<int> ids;            // the generated token ids (s11 traces: exact self-model greedy tokens)
+    std::string stop_hit;            // the stop string that cut `raw` ("" = none); Anthropic stop_sequence
+    bool eos = false;                // the turn ended on EOS (not max_tokens, a stop string or a hang-up)
 };
 
 // One generation, with the token->text->stop-string plumbing shared by both endpoints.
@@ -168,7 +173,7 @@ static RunResult run_generation(const std::vector<int>& ids, const dsv4srv::GenP
         if (cancelled && cancelled()) return false;     // non-streaming client hung up
         // EOS ends the turn: the final parse wants it in `raw`, but it is not text -- fed to the splitter it
         // went out as the last content delta of every stream ("...}<｜end▁of▁sentence｜>")
-        if (tok == g_eng->eos_id()) { out.ids.push_back(tok); sp.raw += dsv41enc::EOS; return true; }
+        if (tok == g_eng->eos_id()) { out.ids.push_back(tok); out.eos = true; sp.raw += dsv41enc::EOS; return true; }
         gen.push_back(tok);
         size_t nb = 0;
         // skip_special=FALSE on purpose: `</think>` and the DSML tool markers are added tokens, and
@@ -194,7 +199,10 @@ static RunResult run_generation(const std::vector<int>& ids, const dsv4srv::GenP
     out.raw = sp.raw;
     out.ids.insert(out.ids.begin(), gen.begin(), gen.end());   // + the EOS pushed above, last
     size_t cut = 0;
-    if (!stops.empty() && hit_stop(out.raw, stops, cut)) out.raw = out.raw.substr(0, cut);
+    if (!stops.empty() && hit_stop(out.raw, stops, cut, &out.stop_hit)) out.raw = out.raw.substr(0, cut);
+    // DSV41_LOG_RAW=1: the full completion text (DSML markers included) to stderr, for tool-call debugging
+    static const bool log_raw = getenv("DSV41_LOG_RAW") && *getenv("DSV41_LOG_RAW") == '1';
+    if (log_raw) fprintf(stderr, "[raw] %zu tok eos=%d <<<%s>>>\n", out.ids.size(), (int)out.eos, out.raw.c_str());
     return out;
 }
 
@@ -245,6 +253,63 @@ static void account(const dsv4srv::GenStats& s) {
 // could not have been serialised anyway.
 static inline std::string dump_lossy(const json& j) {
     return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// The final parse of a turn: the reference DSML parser when the block is well-formed, the tolerant one
+// when the model drifted (dsml_tolerant.h). Repairs and the tool grammar's fate go to the log, one line.
+static json parse_turn(const std::string& raw, const std::string& mode, const json& tools, const dsv4llg::Matcher* tm) {
+    std::vector<std::string> notes;
+    json parsed = dsv41enc::parse_completion(raw, mode, tools, &notes);
+    if (tm && tm->triggered() && !tm->error().empty()) notes.push_back("tool grammar stood down: " + tm->error());
+    if (tm && tm->eos_inside()) notes.push_back("model stopped inside the tool envelope");
+    if (notes.empty() && tm && tm->triggered()) notes.push_back("tool grammar triggered, canonical block");
+    if (!notes.empty()) {
+        std::string line;
+        for (const auto& n : notes) line += (line.empty() ? "" : "; ") + n;
+        fprintf(stderr, "[tools] %zu call(s), grammar %s: %s\n", parsed["tool_calls"].size(),
+                !tm ? "off" : tm->triggered() ? "triggered" : "dormant", line.c_str());
+        fflush(stderr);
+    }
+    return parsed;
+}
+
+// The lazy tool-call envelope for a request with tools (llg_constraint.h): dormant until the answer writes
+// "<｜DSML｜", so a turn without a call keeps speculative decoding and pays one token decode per token.
+static std::shared_ptr<dsv4llg::Matcher> attach_tool_grammar(const dsv4api::ChatRequest& cr, bool thinking, dsv4srv::GenParams& gp) {
+    if (!cr.has_tools || gp.mask) return nullptr;      // no tools, or a C3 constraint already owns the answer
+    std::string why;
+    auto tm = dsv4llg::tool_matcher(g_llg, cr.tools, thinking, &why);
+    if (!why.empty()) { fprintf(stderr, "[tools] %s\n", why.c_str()); fflush(stderr); }
+    if (!tm) return nullptr;
+    gp.mask = [tm](uint32_t* bits) { return tm->mask(bits, dsv4srv::kMaskWords); };
+    gp.mask_live = [tm] { return tm->live(); };
+    return tm;
+}
+
+// Anthropic stop_reason. A stop string wins, then a calls block that CLOSED (tool_use -- even when the
+// model ran on past it to max_tokens, as the drifting REAP model does), then max_tokens, then tool_use for
+// calls in an unclosed block, then end_turn. Parsed calls are emitted as tool_use blocks in every case.
+static std::string anthropic_stop_reason(const RunResult& r, int max_tokens, bool has_tc) {
+    return dsv4api::anthropic_stop_reason(r.raw, r.stop_hit, r.eos, r.stats.completion_tokens, max_tokens, has_tc);
+}
+
+// A /v1/messages request resolved down to what the engine runs. Shared by count_tokens, which must
+// count exactly the ids a real request would prefill (images expanded to their spans).
+struct AnthropicPrep {
+    dsv4api::AnthropicRequest ar;
+    std::vector<int> ids;
+    dsv4srv::GenParams gp;
+};
+static bool anthropic_prepare(const std::string& body_text, bool count_only, AnthropicPrep& p, std::string& err) {
+    json body = json::parse(body_text, nullptr, false);
+    if (body.is_discarded()) { err = "invalid JSON body"; return false; }
+    try {
+        p.ar = dsv4api::parse_anthropic_request(body, g_eng->has_vision(), !count_only);
+        json images = json::array();
+        p.ids = g_tok.encode(dsv4api::build_prompt(p.ar.chat, &images));
+        expand_images(p.ids, images, p.gp);
+    } catch (const std::exception& e) { err = e.what(); return false; }
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -417,6 +482,8 @@ int main(int argc, char** argv) {
             return;
         }
 
+        if (!gm) gm = attach_tool_grammar(cr, thinking, gp);     // DSV41_TOOL_GRAMMAR=0 turns it off
+
         if ((int)ids.size() + gp.max_tokens + 8 > g_eng->seqmax()) {
             ++m_errors;
             res.status = 400;
@@ -444,7 +511,7 @@ int main(int argc, char** argv) {
                 const RunResult r = run_generation(ids, gp, thinking, cr.sampling.stop, nullptr, gm.get(),
                                                    [&req] { return req.is_connection_closed(); });
                 account(r.stats);
-                const json parsed = dsv41enc::parse_message_from_completion_text(r.raw, cr.thinking_mode);
+                const json parsed = parse_turn(r.raw, cr.thinking_mode, cr.tools, gm.get());
                 json out = dsv4api::chat_completion_response(id, cr.model, parsed,
                                                             r.stats.prompt_tokens, r.stats.completion_tokens, created);
                 out["usage"]["prompt_tokens_details"] = json{{"cached_tokens", r.stats.cached_tokens}};
@@ -507,7 +574,7 @@ int main(int argc, char** argv) {
 
                 // Tool calls arrive as one final delta: each DSML parameter's string="true|false"
                 // decides its JSON type, so the block cannot be interpreted until it is complete.
-                const json parsed = dsv41enc::parse_message_from_completion_text(r.raw, cr.thinking_mode);
+                const json parsed = parse_turn(r.raw, cr.thinking_mode, cr.tools, gm.get());
                 const bool has_tc = parsed.contains("tool_calls") && !parsed["tool_calls"].empty();
                 if (has_tc) {
                     json tcs = json::array();
@@ -618,6 +685,179 @@ int main(int argc, char** argv) {
             res.set_content(json{{"error", {{"message", "completion failed: unknown exception"},
                                             {"type", "server_error"}}}}.dump(), "application/json");
         }
+    });
+
+    // ---- POST /v1/messages (Anthropic Messages API) -----------------------------------------
+    // Claude Code and the anthropic SDKs speak this. The request becomes the same ChatRequest the
+    // chat endpoint builds (dsv4api::parse_anthropic_request), so prompt, tools, images and sampling
+    // are shared; only the framing differs. x-api-key / anthropic-version / anthropic-beta are
+    // accepted and ignored, and any model name (claude-*, the small/fast background model) is served
+    // by this model and echoed back.
+    auto anth_fail = [](httplib::Response& res, int status, const char* type, const std::string& msg) {
+        ++m_errors;
+        res.status = status;
+        res.set_content(dsv4api::anthropic_error(type, msg).dump(), "application/json");
+    };
+
+    srv.Post("/v1/messages/count_tokens", [&](const httplib::Request& req, httplib::Response& res) {
+        cors(res);
+        AnthropicPrep p; std::string err;
+        if (!anthropic_prepare(req.body, true, p, err)) return anth_fail(res, 400, "invalid_request_error", err);
+        res.set_content(json{{"input_tokens", (int)p.ids.size()}}.dump(), "application/json");
+    });
+
+    srv.Post("/v1/messages", [&](const httplib::Request& req, httplib::Response& res) {
+        cors(res);
+        AnthropicPrep p; std::string err;
+        if (!anthropic_prepare(req.body, false, p, err)) return anth_fail(res, 400, "invalid_request_error", err);
+        const dsv4api::ChatRequest& cr = p.ar.chat;
+        // a prefilled assistant turn continues its content: the prompt already closed </think>
+        const std::string gen_mode = p.ar.prefill ? "chat" : cr.thinking_mode;
+        const bool thinking = (gen_mode == "thinking");
+        const std::string id = rand_id();
+        dsv4srv::GenParams gp = p.gp;
+        gp.temperature = (float)cr.sampling.temperature;
+        gp.top_p = (float)cr.sampling.top_p;
+        gp.seed = cr.sampling.seed;
+        gp.has_seed = cr.sampling.has_seed;
+        // Claude Code asks for max_tokens 32000+ on every turn, which would refuse every request on a
+        // 32K context. Clamp to what the context has left, and refuse only a prompt that leaves
+        // nothing: "prompt is too long" is the wording Claude Code recognises.
+        const int room = g_eng->seqmax() - (int)p.ids.size() - 8;
+        if (room < 1) {
+            char m[160];
+            snprintf(m, sizeof m, "prompt is too long: %zu tokens > %d maximum", p.ids.size(), g_eng->seqmax() - 9);
+            return anth_fail(res, 400, "invalid_request_error", m);
+        }
+        gp.max_tokens = std::max(1, std::min(cr.sampling.max_tokens, room));
+        const std::vector<int> ids = p.ids;
+        const std::shared_ptr<dsv4llg::Matcher> gm = attach_tool_grammar(cr, thinking, gp);
+        const json tools = cr.tools;
+
+        if (!cr.stream) {
+            std::lock_guard<std::mutex> lk(g_lock);
+            ++m_requests;
+            try {
+                const RunResult r = run_generation(ids, gp, thinking, cr.sampling.stop, nullptr, gm.get(),
+                                                   [&req] { return req.is_connection_closed(); });
+                account(r.stats);
+                const json parsed = parse_turn(r.raw, gen_mode, tools, gm.get());
+                const bool has_tc = !parsed["tool_calls"].empty();
+                const std::string reason = anthropic_stop_reason(r, gp.max_tokens, has_tc);
+                json out = dsv4api::anthropic_message_response(id, cr.model, parsed, has_tc,
+                    reason, r.stop_hit.empty() ? json() : json(r.stop_hit),
+                    dsv4api::anthropic_usage(r.stats.prompt_tokens, r.stats.cached_tokens, r.stats.completion_tokens));
+                res.set_content(dump_lossy(out), "application/json");
+            } catch (const std::exception& e) {
+                fprintf(stderr, "[server] /v1/messages failed (%zu prompt tokens, max_tokens %d): %s\n",
+                        ids.size(), gp.max_tokens, e.what());
+                fflush(stderr);
+                anth_fail(res, 500, "api_error", e.what());
+            }
+            return;
+        }
+
+        // ---- streaming: message_start, then per block content_block_start / *_delta / _stop, then
+        // message_delta (stop_reason, usage) and message_stop. Thinking and text stream as produced;
+        // tool_use blocks follow at the end with their whole input in one input_json_delta, for the
+        // reason the chat stream gives (the DSML block is typed only once it is complete).
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("Connection", "keep-alive");
+        res.set_header("X-Accel-Buffering", "no");
+        const std::string model = cr.model;
+        const std::vector<std::string> stops = cr.sampling.stop;
+        res.set_chunked_content_provider("text/event-stream",
+            [id, ids, gp, thinking, gen_mode, model, stops, gm, tools](size_t, httplib::DataSink& sink) -> bool {
+                std::lock_guard<std::mutex> lk(g_lock);
+                ++m_requests;
+                bool alive = true;
+                auto send = [&](const char* ev, const json& d) {
+                    if (!alive) return;
+                    const std::string s = dsv4api::anthropic_sse(ev, d);
+                    if (!sink.write(s.data(), s.size())) alive = false;     // client hung up
+                };
+                // The prefix-cache hit is only known after generate(); message_start carries the
+                // resident-KV common prefix as the estimate and message_delta the exact counts.
+                int est = 0;
+                { const std::vector<int>& ctx = g_eng->context_ids();
+                  while (est < (int)ctx.size() && est + 1 < (int)ids.size() && ctx[est] == ids[est]) ++est; }
+                send("message_start", json{{"type", "message_start"}, {"message", json{
+                    {"id", "msg_" + id}, {"type", "message"}, {"role", "assistant"}, {"model", model},
+                    {"content", json::array()}, {"stop_reason", nullptr}, {"stop_sequence", nullptr},
+                    {"usage", dsv4api::anthropic_usage((int)ids.size(), est, 1)}}}});
+                send("ping", json{{"type", "ping"}});
+
+                int idx = -1;
+                std::string open;                                   // "", "thinking", "text", "tool_use"
+                auto close = [&] {
+                    if (open.empty()) return;
+                    if (open == "thinking")
+                        send("content_block_delta", json{{"type", "content_block_delta"}, {"index", idx},
+                             {"delta", json{{"type", "signature_delta"}, {"signature", dsv4api::ANTHROPIC_SIGNATURE}}}});
+                    send("content_block_stop", json{{"type", "content_block_stop"}, {"index", idx}});
+                    open.clear();
+                };
+                auto start = [&](const char* kind, const json& block) {
+                    close(); ++idx; open = kind;
+                    send("content_block_start", json{{"type", "content_block_start"}, {"index", idx}, {"content_block", block}});
+                };
+                auto delta = [&](const json& d) {
+                    send("content_block_delta", json{{"type", "content_block_delta"}, {"index", idx}, {"delta", d}});
+                };
+                // Text is held back by (longest stop string - 1) bytes so a stop string is never sent,
+                // and trailing newlines wait for what follows: the "\n\n" before a DSML block is not text.
+                size_t hold = 0;
+                for (const auto& s : stops) hold = std::max(hold, s.empty() ? 0 : s.size() - 1);
+                std::string text; size_t sent = 0;
+                auto flush_text = [&](bool final, bool drop_trailing_nl) {
+                    size_t end = text.size(), cut = 0;
+                    if (!stops.empty() && hit_stop(text, stops, cut)) end = cut;
+                    else if (!final) end = end > hold ? end - hold : 0;
+                    if (!final || drop_trailing_nl) while (end > sent && text[end - 1] == '\n') --end;
+                    end = dsv4srv::utf8_floor(text, end);
+                    if (end <= sent) return;
+                    if (open != "text") start("text", json{{"type", "text"}, {"text", ""}});
+                    delta(json{{"type", "text_delta"}, {"text", text.substr(sent, end - sent)}});
+                    sent = end;
+                };
+
+                RunResult r;
+                try {
+                    r = run_generation(ids, gp, thinking, stops,
+                        [&](const std::string& rr, const std::string& cc) -> bool {
+                            if (!rr.empty()) {
+                                if (open != "thinking") start("thinking", json{{"type", "thinking"}, {"thinking", ""}, {"signature", ""}});
+                                delta(json{{"type", "thinking_delta"}, {"thinking", rr}});
+                            }
+                            if (!cc.empty()) { text += cc; flush_text(false, false); }
+                            return alive;
+                        }, gm.get());
+                } catch (const std::exception& e) {
+                    ++m_errors;
+                    send("error", dsv4api::anthropic_error("api_error", e.what()));
+                    sink.done();
+                    return true;
+                }
+                account(r.stats);
+
+                const json parsed = parse_turn(r.raw, gen_mode, tools, gm.get());
+                const std::string reason = anthropic_stop_reason(r, gp.max_tokens, !parsed["tool_calls"].empty());
+                const json tools = dsv4api::anthropic_tool_uses(parsed, id);    // whenever calls parsed (see anthropic_stop_reason)
+                flush_text(true, !tools.empty());
+                if (idx < 0 && tools.empty()) start("text", json{{"type", "text"}, {"text", ""}});   // never an empty message
+                for (const auto& t : tools) {
+                    start("tool_use", json{{"type", "tool_use"}, {"id", t["id"]}, {"name", t["name"]}, {"input", json::object()}});
+                    delta(json{{"type", "input_json_delta"}, {"partial_json", dump_lossy(t["input"])}});
+                }
+                close();
+                json usage = dsv4api::anthropic_usage(r.stats.prompt_tokens, r.stats.cached_tokens, r.stats.completion_tokens);
+                send("message_delta", json{{"type", "message_delta"},
+                     {"delta", json{{"stop_reason", reason}, {"stop_sequence", r.stop_hit.empty() ? json() : json(r.stop_hit)}}},
+                     {"usage", usage}});
+                send("message_stop", json{{"type", "message_stop"}});
+                sink.done();
+                return true;
+            });
     });
 
     srv.set_pre_routing_handler([](const httplib::Request&, httplib::Response&) {

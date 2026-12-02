@@ -38,7 +38,16 @@ class ShardIndex:
 
     def _f(self, shard: str):
         if shard not in self._open:
-            self._open[shard] = safe_open(str(self.src / shard), framework="pt", device="cpu")
+            path = self.src / shard
+            if not path.exists():
+                # Shards 47/48 were deleted 2026-11-24 (redownloadable). Their small Engram tensors were range-fetched
+                # from the pinned HF revision into WORK/engram_small (sha256 == thor/A192 copies); the embed
+                # tables live in WORK/engram_rows (ops/lib/engram_rows.rowfile_memmap).
+                from .env import WORK
+                alt = WORK / "engram_small" / shard
+                if alt.exists():
+                    path = alt
+            self._open[shard] = safe_open(str(path), framework="pt", device="cpu")
         return self._open[shard]
 
     def get(self, name: str) -> torch.Tensor:

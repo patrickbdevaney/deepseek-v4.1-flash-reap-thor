@@ -1,0 +1,19 @@
+wrote /home/patrickd/v41-d2/work-d2/tb_real (1655 s)
+layer-05.safetensors: 9 tensors, 3 s
+layer-35.safetensors: 9 tensors, 4 s
+converted 18 expert matrices, every round trip ggml -> D2 -> ggml bit-exact; wrote /home/patrickd/v41-d2/work-d2/tb_real_d2
+verify: 18 expert matrices, 0 round-trip / table failures -> PASS
+golden /home/patrickd/v41-d2/work-d2/golden_real/L05_e0 (iq1_m)
+golden /home/patrickd/v41-d2/work-d2/golden_real/L05_e0 (iq2_xs)
+golden /home/patrickd/v41-d2/work-d2/golden_real/L05_e0 (iq2_xxs)
+golden /home/patrickd/v41-d2/work-d2/golden_real/L35_e0 (iq1_m)
+golden /home/patrickd/v41-d2/work-d2/golden_real/L35_e0 (iq2_xs)
+golden /home/patrickd/v41-d2/work-d2/golden_real/L35_e0 (iq2_xxs)
+L5 w1: 0 / 11796480 differ (max |diff| 0)
+L5 w3: 0 / 11796480 differ (max |diff| 0)
+L5 w2: 0 / 11796480 differ (max |diff| 0)
+L35 w1: 0 / 11796480 differ (max |diff| 0)
+L35 w3: 0 / 11796480 differ (max |diff| 0)
+L35 w2: 0 / 11796480 differ (max |diff| 0)
+IQ1_M real experts vs llama.cpp: 0 / 70778880 differ PASS
+ITEM1-CHAIN-DONE

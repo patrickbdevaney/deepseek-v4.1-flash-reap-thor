@@ -10,6 +10,7 @@
 //   * fp8 linears: W [N,K] e4m3, Ws [ceil(N/32), ceil(K/32)] e8m0; activations quantised per 32
 //     along K with pow2 (ue8m0) scales, exactly the reference `act_quant(x, 32, "ue8m0")`.
 #pragma once
+#include <vector>
 #include <cstdint>
 #include <cuda_runtime.h>
 
@@ -99,9 +100,20 @@ void embed_expand(float* h, const uint16_t* emb, const int* d_ids, int M, cudaSt
 // ------------------------------------------------------------------ router / MoE
 // scores = sqrtsoftplus(x @ Wg^T) (fp32, bf16 weight); select top-k of scores + (img ? bias_vl : bias);
 // weights = gathered unbiased scores / (sum + 1e-20) * route_scale.
+// D2 item 4: resident mask over a gate with rows for every expert (E = 384 rows; device arrays). slot_of[row] = the
+// resident slot of the row or -1; selection is among resident rows only and idx receives slots. ring (optional):
+// the unmasked top-k rows of every token at entry (*head + m) % cap ([cap, topk] ints); *head advances by M per call.
+// Needs the permuted-gate path. A pure function of the token's hidden state and slot_of: spec == AR.
+// D2 host helpers (v41_d2_mma.cuh; f = 0 IQ2_XXS, 1 IQ2_XS, 2 IQ1_M): table bytes, bytes of a [rows, K] matrix,
+// the table the compiled v41_d2_grids.h levels give
+int d2_tab_bytes_of(int f);
+size_t d2_bytes_of(int f, int rows, int K);
+std::vector<uint32_t> d2_table_host(int f);
+struct RouteMask { const int* slot_of = nullptr; int* ring = nullptr; int* head = nullptr; int cap = 0; int ring_masked = 0; };   // ring_masked: S6 telemetry of the MASKED picks (rows)
 void router(float* w, int* idx, const float* x, const uint16_t* Wg, const float* bias, const float* bias_vl,
             const uint8_t* d_img, int M, int E, int topk, float route_scale, cudaStream_t st,
-            float* scratch = nullptr);   // scratch >= router_scratch_bytes(M, E): parallel path; null: one CTA per token
+            float* scratch = nullptr,    // scratch >= router_scratch_bytes(M, E): parallel path; null: one CTA per token
+            const RouteMask* mask = nullptr);
 size_t router_scratch_bytes(int M, int E);
 // Reorder a [E, K] bf16 gate in place for router()'s coalesced path (same sums bit for bit). Load time only.
 // hc_collapse(y, x, pre) + rmsnorm(y, y, w, DIM) + act_quant_fp8(q, qs, y) in one launch, bit-identical.
@@ -150,7 +162,23 @@ size_t overlay_count();
 // MXFP4(_HW): thor-v1 MXFP4_SRC / the HF checkpoint. KQ: thor-v1 Q2_K/Q3_K/Q4_K (bits = 2/3/4).
 // LUT/KT: the sub-3-bit proposal (FORMAT_PROPOSAL.md) -- NOT in thor-v1; a loader refuses them
 // until the spec reserves a qtype for them.
-enum class ExpertFmt : int { MXFP4 = 0, MXFP4_HW = 1, LUT = 2, KT = 3, KQ = 4 };
+// D2: the e4m3-lattice formats (bits = 0 IQ2_XXS, 1 IQ2_XS, 2 IQ1_M; kernels/v41/v41_d2_mma.cuh). RUNG: a tier rung,
+// a K-quant prefix (hi, bits 2 / 3) + a D2 rest (lo) of one matrix (kernels/v41/v41_d2_pool.cuh). Both only inside pools.
+enum class ExpertFmt : int { MXFP4 = 0, MXFP4_HW = 1, LUT = 2, KT = 3, KQ = 4, D2 = 5, RUNG = 6 };
+// Integration item 2: typed pools. A layer's routed experts are renumbered at build time so that each format is a
+// contiguous id range [lo, hi); the router's rows are permuted the same way. moe_routed splits the (expert-sorted)
+// units by pool and launches each pool's kernel on its own units. Per-unit arithmetic is the single-format kernel's,
+// so a pooled layer equals the same experts run unpooled bit for bit (tests/gate_d2_pool.cu).
+struct ExpertPool {
+    int lo = 0, hi = 0;                             // expert ids [lo, hi)
+    ExpertFmt fmt13 = ExpertFmt::KQ, fmt2 = ExpertFmt::KQ;
+    int bits13 = 2, bits2 = 2;                      // KQ: 2 / 3; D2: format id; RUNG: hi K-quant bits
+    int lo13 = 0, lo2 = 0;                          // RUNG: the D2 format id of the lo part
+    int r13 = 0, r2 = 0;                            // RUNG: hi rows of w1 / w3, hi K columns of w2 (multiples of 256)
+    const void* tab13 = nullptr;                    // D2 / RUNG: the pass's D2 table in device memory (d2-tables blob)
+    const void* tab2 = nullptr;
+};
+static constexpr int MAX_POOLS = 8;
 // One routed-expert projection set, per the format. Pointer tables are DEVICE arrays [E].
 struct ExpertTab {
     // gate/up (w1|w3) and down (w2) may use different formats: the usual sub-3-bit recipe spends
@@ -170,6 +198,11 @@ struct ExpertTab {
     // MXFP4 split tables (checkpoint layout: w1, w3 separate)
     const uint8_t* const* w1 = nullptr; const uint8_t* const* w1s = nullptr;
     const uint8_t* const* w3 = nullptr; const uint8_t* const* w3s = nullptr;
+    // pools (n_pools > 0): fmt13/fmt2 above are ignored; w1/w3/w2 (+ scales for MXFP4) hold every expert's
+    // pointers (a RUNG expert's hi part), w1b/w3b/w2b a RUNG expert's lo (D2) part
+    int n_pools = 0;
+    ExpertPool pools[MAX_POOLS];
+    const uint8_t* const* w1b = nullptr; const uint8_t* const* w3b = nullptr; const uint8_t* const* w2b = nullptr;
 };
 // Routed experts for M tokens with top-k selections. y[M,dim] (fp32 accumulators, NOT rounded)
 // receives sum over slots IN ASCENDING EXPERT ORDER of bf16(expert(x) * w) — the reference loop.

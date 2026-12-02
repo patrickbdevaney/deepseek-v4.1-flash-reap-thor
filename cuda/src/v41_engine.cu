@@ -1128,11 +1128,13 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
     I.ctx_img = I.req_img;
     I.pos_img.clear();                              // the span rows are written; nothing after the prompt is an image
     std::deque<int> q;                              // committed, not yet emitted; only q.front() may lack KV
-    const bool masked = (bool)p.mask;
-    q.push_back(masked ? I.sample_masked(p, rng) : I.sample(p, rng));   // the prefill tail ran the full head
+    // a constraint is either whole-request (plain AR throughout) or lazy (p.mask_live: plain AR only while live)
+    const MaskPlan plan(p);
+    auto live = [&] { return plan.live(p); };
+    q.push_back(live() ? I.sample_masked(p, rng) : I.sample(p, rng));   // the prefill tail ran the full head
     gs.prefill_ms = ms_since(t0);
     t0 = clk::now();
-    const bool spec = I.D != nullptr && I.active_k > 0 && !masked;
+    const bool spec = I.D != nullptr && I.active_k > 0 && plan.may_speculate();
     int emitted_by_spec = 0;
     const long fb0 = I.h2_fallbacks;
     if (I.adapt_on) I.adapt.reset_accept();
@@ -1153,12 +1155,13 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
         const int pos = (int)I.ctx.size();
         I.ctx.push_back(tok);
         if (!q.empty()) continue;                   // an accepted draft: the verify wrote its KV
+        const bool lv = live();                     // the constraint governs the next token
         const int kcap = std::min(I.active_k, p.max_tokens - (n + 1) - 1);
-        const bool adapt = spec && I.adapt_on && kcap == I.active_k;      // the tail's capped rounds are not timed
+        const bool adapt = spec && !lv && I.adapt_on && kcap == I.active_k;   // the tail's capped rounds are not timed
         const int K = adapt ? I.adapt.pick(kcap) : kcap;
         const auto tr = clk::now();
         int sk = 0, sL = 0;
-        if (I.sfx_on && !masked) {
+        if (I.sfx_on && !lv) {
             I.sfx.sync(I.ctx);
             int from = 0;
             sL = I.sfx.find(I.ctx, &from);
@@ -1172,13 +1175,13 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
             const int a = I.verify(tok, pos, sk, p, rng, q, sprop.data());
             I.sfx.upd_sfx(sL, sk, a, ms_since(tr));
             ++gs.sfx_rounds; gs.sfx_accepted += a;
-        } else if (spec && K > 0) {
+        } else if (spec && !lv && K > 0) {
             const int a = I.verify(tok, pos, K, p, rng, q);
             emitted_by_spec += a + 1;
             if (I.last_k < SpecProfile::MAXW) ++gs.spec.accept_joint[I.last_k][a];
             if (adapt) I.adapt.update(K, a, ms_since(tr));
             if (I.sfx_on) I.sfx.upd_base(K + 1, a + 1, ms_since(tr));
-        } else if (masked) {
+        } else if (lv) {
             I.step(tok, pos);                         // mode 0: full-head logits in row 0
             I.kv_len = pos + 1;
             q.push_back(I.sample_masked(p, rng));

@@ -19,6 +19,7 @@
 // Gated by tests/gate_stream.cpp -- byte-boundary-independent by construction, which is the property
 // the gate actually checks: feeding the same text one byte at a time must produce the same deltas.
 #pragma once
+#include <algorithm>
 #include <string>
 
 namespace dsv4srv {
@@ -27,7 +28,10 @@ namespace dsv4srv {
 // the hex escape keeps consuming hex digits, so it parses as \x9CD and overflows. encoding_dsv4.h
 // spells the same tokens literally for the same reason.
 inline const char* THINK_END_MARK = "</think>";
-inline const char* TOOL_OPEN_MARK = "<｜DSML｜ calls>";    // V4.1: leading-space tag name
+// Any "<｜DSML｜" ends the visible content, not only the canonical "<｜DSML｜ calls>": the REAP model
+// also writes "<｜DSML｜calls>" / V4's "<｜DSML｜tool_calls>", and DSML is never user text
+// (dsml_tolerant.h cuts the final content at the same place).
+inline const char* TOOL_OPEN_MARK = "<｜DSML｜";
 
 // Largest number of trailing bytes that could still turn out to be the start of a marker.
 inline size_t stream_holdback() {
@@ -67,10 +71,22 @@ struct StreamSplitter {
                 else              { in_tools = true; tools_buf = pending.substr(p); pending.clear(); }
                 continue;                       // the same chunk may contain the next marker too
             }
-            // No marker yet: emit everything that cannot be the start of one.
-            const size_t hb = stream_holdback();
-            size_t keep = pending.size() > hb ? pending.size() - hb : 0;
+            // No marker yet: emit everything that cannot be the start of one -- i.e. hold back only the
+            // longest tail of `pending` that is a proper prefix of the marker. (A fixed holdback of
+            // len(marker)-1 bytes held a whole short answer -- "1 2 3 4 5" -- until finish(), so it
+            // arrived as ONE delta.) Still a function of the text alone, so byte-boundary independent.
+            size_t hb = 0;
+            for (size_t k = std::min(pending.size(), mlen - 1); k > 0; --k)
+                if (pending.compare(pending.size() - k, k, mark, k) == 0) { hb = k; break; }
+            size_t keep = pending.size() - hb;
             keep = utf8_floor(pending, keep);
+            if (keep == pending.size() && keep > 0) {     // utf8_floor cannot see a character cut at the very end
+                size_t st = keep - 1;
+                while (st > 0 && ((unsigned char)pending[st] & 0xC0) == 0x80) --st;
+                const unsigned char c0 = (unsigned char)pending[st];
+                const size_t need = c0 < 0x80 ? 1 : (c0 >> 5) == 6 ? 2 : (c0 >> 4) == 14 ? 3 : (c0 >> 3) == 30 ? 4 : 1;
+                if (st + need > keep) keep = st;
+            }
             if (keep) { out += pending.substr(0, keep); pending.erase(0, keep); }
             return;
         }

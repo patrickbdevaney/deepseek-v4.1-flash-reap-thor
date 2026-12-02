@@ -66,10 +66,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ops import corpus_spec as spec  # noqa: E402
 from ops.lib import env  # noqa: E402
 
+# Domain-REAP track (docs/domain/PLAN.md, ops/dom/README.md): V41_DOM=1 reads the 6-bucket domain corpus
+# and writes stream, journals, routing, state, bank and ledger under $V41_WORK/dom/s03; unset, the spec
+# and every path are exactly the original ones.
+DOM = os.environ.get("V41_DOM") == "1"
+if DOM:
+    from ops.dom import corpus_spec_dom as spec  # noqa: E402,F811
+
+# V41_DOM_PASS=<p> (ops/dom/passes.py): one pass over a bucket subset, corpus dom/corpus_<p>, work dir dom/s03_<p>.
+# Every pass banks all len(spec.BUCKETS) buckets (absent ones stay zero), so pass banks merge by summation.
+PASS = os.environ.get("V41_DOM_PASS", "") if DOM else ""
+# V41_EASYEP_REC=1 (domain track only; ops/dom/easyep.py, docs/domain/EASYEP_BASELINE.md): the layer units also
+# record EASY-EP's per-token terms (hooks.EasyEPRec) to <work dir>/easyep/L<L>_{gn,cos}.npy. Unset: no change.
+EASYEP = DOM and os.environ.get("V41_EASYEP_REC") == "1"
 STAGE = "s03"
-CORPUS = env.WORK / "corpus"
-D = env.WORK / "s03"
-LEDGER = env.LOGS / "s03_ledger.json"
+CORPUS = env.WORK / "dom" / (f"corpus_{PASS}" if PASS else "corpus") if DOM else env.WORK / "corpus"
+D = env.WORK / "dom" / (f"s03_{PASS}" if PASS else "s03") if DOM else env.WORK / "s03"
+LEDGER = D / "s03_ledger.json" if DOM else env.LOGS / "s03_ledger.json"
+# Accumulator rows: the original pass banks per bucket; the domain pass banks per sub-area (spec.SUBAREAS, row
+# field sub_id), so masks can weight sub-areas and bucket totals are sums over a bucket's sub-areas.
+STAT_BUCKETS = spec.SUBAREAS if DOM else spec.BUCKETS
+STAT_KEY = "sub_id" if DOM else "bucket_id"
+# S1 data stage (docs/S1_DATA.md, ops/s1/): V41_S1=<tag> reads $V41_WORK/s1/corpus_<tag> and writes $V41_WORK/s1/s03_<tag>
+# with its own ledger there. Accumulator rows are the corpus manifest's `buckets`; the layer units also bank the per-bucket
+# g^2-weighted imatrix (FFNStats g2=True) and the head also writes the teacher's log-prob of SPECIAL_IDS (stop / DSML /
+# turn tokens, which top-32 often misses) and its full-vocab entropy. Unset (or with V41_DOM): no change at all.
+S1 = "" if DOM else os.environ.get("V41_S1", "")
+if S1:
+    CORPUS = env.WORK / "s1" / f"corpus_{S1}"
+    D = env.WORK / "s1" / f"s03_{S1}"
+    LEDGER = D / "s03_ledger.json"
+    S1_BUCKETS = json.load(open(CORPUS / "manifest.json"))["buckets"]
+    STAT_BUCKETS = S1_BUCKETS
+# token -> id; asserted against the tokenizer in unit_head
+SPECIAL_IDS = {"<｜end▁of▁sentence｜>": 1, "</think>": 128822, "<think>": 128821, "｜DSML｜": 128825, "<｜User｜>": 128803,
+               "<｜System｜>": 128799, "<｜Assistant｜>": 128804, "</": 1718, "<": 30}
 CFG = json.load(open(env.INFERENCE / "config.json"))
 N_LAYERS, HC, DIM, INTER, E, K = CFG["n_layers"], CFG["hc_mult"], CFG["dim"], CFG["moe_inter_dim"], CFG["n_routed_experts"], CFG["n_activated_experts"]
 ENGRAM_LAYERS = CFG["engram_layer_ids"]                    # [1, 14]
@@ -83,6 +114,9 @@ BYTES_PER_TOKEN_PEAK = 240_000       # s01 must replace this estimate with the m
 class Corpus:
     def __init__(self):
         man = json.load(open(CORPUS / "manifest.json"))
+        if DOM:   # bucket ids in rows.jsonl index this order; the bank records it as `buckets`
+            assert man.get("buckets") == spec.BUCKETS, ("domain corpus bucket order", man.get("buckets"), spec.BUCKETS)
+            assert man.get("subareas") == spec.SUBAREAS, "domain corpus sub-area order differs from the spec"
         self.rows = [json.loads(l) for l in open(CORPUS / "rows.jsonl")]
         self.T = man["tokens_total"]
         self.max_len = man["max_row_len"]
@@ -187,11 +221,33 @@ def unit_engram(a):
     li = ENGRAM_LAYERS.index(L)
     C = Corpus()
     shard = Path(a.engram_dir) / f"model-{47 + li:05d}-of-00048.safetensors"
-    vals_t = tensor_memmap(shard, f"layers.{L}.engram.embed.weight")
-    scl_t = tensor_memmap(shard, f"layers.{L}.engram.embed.scale")
     hashes = np.load(D / "engram" / "hash.npy", mmap_mode="r")[:, li, :]            # [T, 24]
     ids = np.ascontiguousarray(hashes).reshape(-1)
     led = env.Ledger(LEDGER)
+    rowfile = env.WORK / "engram_rows" / f"engram_L{L}.v41rows"
+    if not shard.exists() and rowfile.exists():
+        # Shards 47/48 deleted 2026-11-24 (redownloadable); the NVMe row store is the same bytes, same order.
+        from ops.lib.engram_rows import rowfile_memmap, gather_windowed_split
+        tab = rowfile_memmap(rowfile)
+        names = ("vals", "scales")
+        if all(led.done(f"engram/L{L}/{n}") for n in names):
+            return
+        ov = mm(D / "engram" / f"L{L}_vals.npy", np.uint8, (C.T * N_COLS, EHD))
+        osc = mm(D / "engram" / f"L{L}_scales.npy", np.uint8, (C.T * N_COLS, 264 - EHD))
+        u = f"engram/L{L}/rows"
+        start = led.get(u, {}).get("next_window", 0)
+
+        def on_window_r(w):
+            ov.flush(); osc.flush()
+            led.mark(u, next_window=w + 1)
+        t0 = time.time()
+        gather_windowed_split(tab, ids, [(ov, 0, EHD), (osc, EHD, 264)], start_window=start, on_window=on_window_r)
+        ov.flush(); osc.flush()
+        for n in names:
+            led.finish(f"engram/L{L}/{n}", seconds=round(time.time() - t0, 1), shard=str(rowfile))
+        return
+    vals_t = tensor_memmap(shard, f"layers.{L}.engram.embed.weight")
+    scl_t = tensor_memmap(shard, f"layers.{L}.engram.embed.scale")
     for name, table, width in (("vals", vals_t, EHD), ("scales", scl_t, scl_t.shape[1])):
         u = f"engram/L{L}/{name}"
         if led.done(u):
@@ -280,6 +336,8 @@ def unit_layer(a):
     import torch
     from ops.lib import memfence, shards
     from ops.lib.hooks import FFNStats, chunked_block, chunked_indexer, instrument_moe
+    if EASYEP:
+        from ops.lib.hooks import EasyEPRec, instrument_easyep
     L = a.layer
     env.assert_no_gpu_server(STAGE)
     M = env.import_reference(a.kernels)
@@ -297,8 +355,12 @@ def unit_layer(a):
     idx = shards.ShardIndex()
     blk = shards.build_block(M, args, L, idx, "cuda", with_engram=True)
     idx.close()
-    st = FFNStats(len(spec.BUCKETS), E, DIM, INTER, "cuda")
+    st = FFNStats(len(STAT_BUCKETS), E, DIM, INTER, "cuda", **({"g2": True} if S1 else {}))
     stats_of[id(blk.ffn)] = st
+    rec = None
+    if EASYEP:
+        rec = st.rec = EasyEPRec()
+        instrument_easyep(M, rec)
     # model.py creates some tensors without a device (get_window_topk_idxs); generate.py runs with
     # cuda as the default device, so do the same for the forward
     torch.set_default_device("cuda")
@@ -366,7 +428,9 @@ def unit_layer(a):
         valid = torch.from_numpy(C.valid[s].astype(bool)).cuda()
         if row["heldout"]:
             valid = torch.zeros_like(valid)
-        st.start_row(torch.full((n,), row["bucket_id"], dtype=torch.long, device="cuda"), valid)
+        st.start_row(torch.full((n,), row[STAT_KEY], dtype=torch.long, device="cuda"), valid)
+        if rec is not None:
+            rec.start_row()
         torch.cuda.synchronize(); t1 = time.time(); tm["load"] += t1 - t0
         with torch.inference_mode():
             if blk.engram is not None:
@@ -383,6 +447,10 @@ def unit_layer(a):
             payload["state_" + kind] = grab_state(M, blk, kind, n)
         if tap is not None:
             payload["tap"] = tap.contiguous().view(torch.int16).cpu().numpy()
+        if rec is not None:
+            gn, cos = rec.take()
+            assert gn.shape == (n, K) and cos.shape == (n, 2), (gn.shape, cos.shape, n)
+            payload["ez_gn"], payload["ez_cos"] = gn.cpu().numpy(), cos.cpu().numpy()
         jw.put(jdir / f"r{r:05d}.npz", payload)
         pending[r] = payload
         del x, y, ffn_pre
@@ -528,6 +596,15 @@ def _pwrite_rows(mm_arr: np.memmap, s: slice, data: np.ndarray) -> None:
         os.close(fd)
 
 
+_EZ: dict = {}      # (L, name) -> EASY-EP recorder memmap (V41_EASYEP_REC only)
+
+
+def _ez_mm(L: int, name: str, T: int):
+    if (L, name) not in _EZ:
+        _EZ[(L, name)] = mm(D / "easyep" / f"L{L}_{name}.npy", np.float32, (T, K if name == "gn" else 2))
+    return _EZ[(L, name)]
+
+
 def sync_stream(H, PM, rid, rw) -> None:
     fd = os.open(H.filename, os.O_RDONLY)
     try:
@@ -535,6 +612,8 @@ def sync_stream(H, PM, rid, rw) -> None:
     finally:
         os.close(fd)
     PM.flush(); rid.flush(); rw.flush()
+    for a in _EZ.values():
+        a.flush()
 
 
 def apply_payload(C, r, j: dict, H, PM, rid, rw, L):
@@ -550,6 +629,8 @@ def apply_payload(C, r, j: dict, H, PM, rid, rw, L):
             p = state_path(k[6:], L, r)
             p.parent.mkdir(parents=True, exist_ok=True)
             np.save(p, j[k])
+        elif k.startswith("ez_"):
+            _ez_mm(L, k[3:], C.T)[s] = j[k]
         elif k == "tap":
             p = D / "taps" / f"L{L}" / f"r{r:05d}.npy"
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -559,8 +640,12 @@ def apply_payload(C, r, j: dict, H, PM, rid, rw, L):
 def finalize_layer(L, st, C):
     import torch
     out = {k: v.double().cpu().numpy() if v.dtype.is_floating_point else v.cpu().numpy() for k, v in st.state().items()}
-    np.savez(D / "bank" / f"L{L}.npz", **out, buckets=np.array(spec.BUCKETS),
-             rows=np.array(len(C.rows)), heldout_rows=np.array(sum(r["heldout"] for r in C.rows)))
+    extra = {"subareas": np.array(spec.SUBAREAS)} if DOM else {}   # domain bank rows are sub-areas, not buckets
+    # an all-held-out pass (dsml50k, the S10 L1b panels) banks only zeros by design: store them compressed
+    # (~150 KB instead of 155 MB per layer; np.load reads both forms identically)
+    save = np.savez_compressed if all(r["heldout"] for r in C.rows) else np.savez
+    save(D / "bank" / f"L{L}.npz", **out, buckets=np.array(S1_BUCKETS if S1 else spec.BUCKETS),
+             rows=np.array(len(C.rows)), heldout_rows=np.array(sum(r["heldout"] for r in C.rows)), **extra)
     led = env.Ledger(LEDGER)
     led.finish(f"layer/L{L}", tokens_counted=float(out["n_tok_sh"][0]))
     # retire published state whose last consumer is this layer
@@ -586,6 +671,15 @@ def unit_head(a):
     ti = mm(D / "teacher" / "top32_ids.npy", np.int32, (C.T, TOPK_LOGITS))
     lse = mm(D / "teacher" / "lse.npy", np.float32, (C.T,))
     nll = mm(D / "teacher" / "nll_next.npy", np.float32, (C.T,))
+    if S1:
+        from ops.lib.tok import Tok
+        tk = Tok(env.SRC)
+        for name, i in SPECIAL_IDS.items():
+            assert tk.convert_tokens_to_ids(name) == i, (name, i)
+        sp_ids = torch.tensor(list(SPECIAL_IDS.values()), device="cuda")
+        sp = mm(D / "teacher" / "special_logprob.npy", np.float32, (C.T, len(SPECIAL_IDS)))
+        ent = mm(D / "teacher" / "entropy.npy", np.float32, (C.T,))
+        (D / "teacher" / "special_ids.json").write_text(json.dumps(SPECIAL_IDS, ensure_ascii=False))
     led = env.Ledger(LEDGER)
     eps = CFG["norm_eps"]
     for r in range(len(C.rows)):
@@ -610,7 +704,12 @@ def unit_head(a):
             tgt = torch.from_numpy(np.maximum(nxt, 0)).cuda()
             nl = z - logits.gather(1, tgt[:, None])[:, 0]
             nll[c0:c1] = torch.where(have, nl, torch.full_like(nl, float("nan"))).cpu().numpy()
-        for f in (lp, ti, lse, nll):
+            if S1:
+                sp[c0:c1] = (logits[:, sp_ids] - z[:, None]).cpu().numpy()
+                lpf = logits - z[:, None]
+                ent[c0:c1] = (-(lpf.exp() * lpf).sum(-1)).cpu().numpy()
+                del lpf
+        for f in (lp, ti, lse, nll) + ((sp, ent) if S1 else ()):
             f.flush()
         led.finish(u)
     led.finish("head", tokens=C.T)

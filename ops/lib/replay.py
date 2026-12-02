@@ -252,11 +252,18 @@ def build_layer(M, L: int, max_len: int):
 
 
 def thor_experts(M, args, build_dir: Path, L: int, keep_ids: list[int], expect_sha: str) -> dict:
-    """Dequantize one layer's Thor experts to bf16 on the GPU -> {original id: FQExpert}."""
+    """Dequantize one layer's Thor experts to bf16 on the GPU -> {original id: FQExpert}. A pool build
+    ("pool": true, s07 pool) serves any keep-set: its stacked index is the original expert id."""
     import torch
     from . import thor_format as TF
     b = TF.Build(build_dir)
-    keepset.require(b.m["keepset_sha256"], expect_sha, where=str(build_dir))
+    pool = bool(b.m.get("pool"))
+    if pool:      # the 384-expert domain pool (s07 pool): stacked index = original id, any keep-set is a selection
+        ids = sorted(keep_ids)
+        if not ids or ids[0] < 0 or ids[-1] >= b.m["n_routed_experts"]:
+            raise keepset.KeepsetMismatch(f"{build_dir}: keep-set ids outside the pool's {b.m['n_routed_experts']} experts")
+    else:
+        keepset.require(b.m["keepset_sha256"], expect_sha, where=str(build_dir))
     rd = b.reader(TF.layer_file(L))
     dims = {"w1": (args.moe_inter_dim, args.dim), "w3": (args.moe_inter_dim, args.dim), "w2": (args.dim, args.moe_inter_dim)}
     W = {}
@@ -274,6 +281,8 @@ def thor_experts(M, args, build_dir: Path, L: int, keep_ids: list[int], expect_s
             W[p] = ("MXFP4_SRC", rd.get(TF.expert_name(L, p, "weight")), rd.get(TF.expert_name(L, p, "scale")), None)
     out = {}
     for j, orig in enumerate(sorted(keep_ids)):
+        if pool:
+            j = orig
         ws = []
         for p in TF.PROJ:
             qt, arr, sc, sg = W[p]

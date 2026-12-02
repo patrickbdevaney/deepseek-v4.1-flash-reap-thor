@@ -1,0 +1,22 @@
+[gate_d2_pool] NVIDIA Thor, 20 SMs
+A Q2_K only: 4 pools vs single-format, 10 widths (M 1..8, 16, 64): 0 differ md5-identical
+A Q2_K w13 | Q3_K w2: 4 pools vs single-format, 10 widths (M 1..8, 16, 64): 0 differ md5-identical
+A MXFP4 only: 3 pools vs single-format, 10 widths (M 1..8, 16, 64): 0 differ md5-identical
+B layer: 28 experts in 8 pools
+B1 48 pairs (M=8): gate|up rows 0, down rows 0 values differ from the format's kernel alone (5 MXFP4 pairs skipped) bitwise ok
+B2 mixed pools, M = 2..8, 16, 32 vs per-token M = 1: 0 token rows differ bitwise ok (verify == AR)
+B3 5 pools vs 8 pools (XXS, IQ1_M, Q2_K pools split): 0 of 4 widths differ md5-identical
+C T(Q2_K|IQ1_M) gate|up: hi rows vs k_kqm, lo rows vs k_d2m: 0 / 36864 differ bitwise ok
+C T(Q2_K|IQ1_M) gate|up M=1..8 (MT=M and MT=8, both scale modes) vs MT=1: 0 differ bitwise ok
+C T(Q2_K|IQ1_M) down: zero-lo vs k_kqm(K=768) 0, zero-hi vs k_d2m(K=1536) 0 / 40960 differ bitwise ok
+C T(Q2_K|IQ1_M) down mixed vs fp64: rms 1.197, max abs err 0.0277, out of tol 0 / 40960 ok
+C T(Q2_K|IQ1_M) down M=1..8 (MT=M and MT=8, both scale modes) vs MT=1: 0 differ bitwise ok
+C T(Q2_K|IQ1_M) down M=1 bandwidth: 148.7 GB/s (6 experts x 3.0 MB per launch)
+C T(Q3_K|IQ2_XXS) gate|up: hi rows vs k_kqm, lo rows vs k_d2m: 0 / 36864 differ bitwise ok
+C T(Q3_K|IQ2_XXS) gate|up M=1..8 (MT=M and MT=8, both scale modes) vs MT=1: 0 differ bitwise ok
+C T(Q3_K|IQ2_XXS) down: zero-lo vs k_kqm(K=768) 0, zero-hi vs k_d2m(K=1536) 0 / 40960 differ bitwise ok
+C T(Q3_K|IQ2_XXS) down mixed vs fp64: rms 5.802, max abs err 0.0624, out of tol 0 / 40960 ok
+C T(Q3_K|IQ2_XXS) down M=1..8 (MT=M and MT=8, both scale modes) vs MT=1: 0 differ bitwise ok
+C T(Q3_K|IQ2_XXS) down M=1 bandwidth: 148.6 GB/s (6 experts x 3.7 MB per launch)
+PASS
+pool rc=0

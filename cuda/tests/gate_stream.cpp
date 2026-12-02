@@ -102,6 +102,23 @@ int main() {
         ck(ok, "buffered tool block parses to one call via the gated DSML parser");
     }
 
+    // short answers stream token by token: only a tail that could start a marker is held back (live
+    // 2026-11-01: "1 2 3 4 5" arrived as ONE delta under a fixed len(marker)-1 holdback)
+    {
+        dsv4srv::StreamSplitter sp(false);
+        int deltas = 0;
+        for (const char* t : {"1", " 2", " 3", " 4", " 5"}) { std::string r, c; sp.feed(t, r, c); deltas += !c.empty(); }
+        ck(deltas == 5, "short chat answer: one content delta per token");
+        dsv4srv::StreamSplitter sp2(false);
+        std::string r, c, all;
+        sp2.feed("Hi <", r, c); all += c;
+        ck(c == "Hi ", "a possible marker start '<' is held back, the text before it is not");
+        c.clear(); sp2.feed("b>", r, c); all += c;
+        ck(c == "<b>", "held bytes released once they cannot be a marker");
+        c.clear(); sp2.feed("x <｜DSML｜ calls>", r, c); all += c;
+        ck(all == "Hi <b>x " && sp2.in_tools, "DSML opener still never reaches content");
+    }
+
     printf("\nGate STREAM: %d passed, %d failed -> %s\n", pass, fail, fail ? "FAIL" : "PASS");
     return fail ? 1 : 0;
 }

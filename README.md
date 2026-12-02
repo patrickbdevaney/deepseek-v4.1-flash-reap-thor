@@ -1,15 +1,193 @@
-# DeepSeek-V4.1-Flash-1017 REAP-192 for a single Jetson AGX Thor
+# DeepSeek-V4.1-Flash-1017 on one Jetson AGX Thor
 
-Expert-pruned DeepSeek-V4.1-Flash-1017 that runs memory-resident on one 128 GB NVIDIA Jetson AGX Thor.
-It keeps 192 of 384 routed experts per layer and quantizes the survivors to about 2.85 bits per weight. The
-189 GiB Engram tables are read from NVMe per token, so they need no memory. This repository is the full pipeline and
-the record of every measurement and decision behind the released weights.
+This project aims to run the best DeepSeek-V4.1-Flash-1017 that fits in a single 128 GB unified-memory computer. The
+target is an NVIDIA Jetson AGX Thor, and the same constraints apply to a DGX Spark. "Best" means three things,
+measured rather than assumed:
 
-## Status (2026-10-30)
+- **Closest to the unpruned model.** Measured as agreement with the original model on held-out text.
+- **Fast enough to use interactively.** At least 15 tok/s at 200k context, and in practice about 25.
+- **Honest about what was lost.** Every gate is written down before the data that decides it, and negative results
+  are kept.
 
-Research release. The weights are usable for evaluation and experimentation. They are not a drop-in replacement for
-the unpruned model: agreement with it is about 80% top-1 on held-out text, and multilingual quality drops the most
-(see [Limitations](#limitations)).
+The repository holds the whole pipeline: corpus building, expert selection, quantization, a Thor-native weight format,
+a pure-CUDA inference server, and the record of every measurement and decision.
+
+## The problem in one paragraph
+
+V4.1-Flash-1017 has about 763B parameters:
+
+- **Routed experts:** 384 per MoE layer, which is almost all of the weight.
+- **Shared parts:** a shared expert per layer, plus MLA-style attention with a sparse indexer.
+- **Engram:** two n-gram lookup tables of about 189 GiB together.
+
+Thor has 128 GB of unified LPDDR5X memory. About 117 GiB of it is usable for one process, and it is shared by the CPU
+and the GPU, so there is no separate VRAM. We measured about 247 GB/s of reachable bandwidth. Decode speed is set
+almost entirely by how many bytes each token has to read. The model is several times too big, so it has to shrink by
+roughly 85% without losing its mind, and still read as few bytes per token as possible.
+
+## The approach: put each kind of weight where it costs least
+
+| Tier | What lives there | Why it works |
+|---|---|---|
+| **Unified memory, read every token** | Attention and shared parts in NVFP4 (4-bit, from a separate overlay), router, head | These are read for every token, so they must be resident and compact |
+| **Unified memory, read when routed** | The kept routed experts, mostly at ~1.75 bits per weight in our own **D2** format; a few "super-experts" stay MXFP4 | Each token touches 6 experts per layer, so the expert bytes dominate decode |
+| **NVMe, read per token** | **Engram** tables (189 GiB), repacked into O_DIRECT row files | Engram is a lookup, not a matrix multiply. Each token reads 24 rows of 264 B per Engram layer, a few KB in all. They are fetched with io_uring while layer 0 runs, about 1.2 ms per token |
+| **NVMe, read on a miss** *(planned, S8)* | **Cold tier:** pruned experts kept on disk and loaded only when a token routes to one | Soft pruning: rare topics get their experts back. Limited by a measured 0.5 GB/s budget (below) |
+
+**Engram is why this works for V4.1 in particular.** Other 700B–1T MoE models (GLM-5.3, MiMo-V2.6-Pro, Kimi) keep
+nearly all their size in experts. Experts must be multiplied, so reading them from disk costs gigabytes per token,
+and we measured that streaming experts is a dead end for interactive speed. Engram's 189 GiB is a table that is
+*looked up*, so it can live on the SSD for free.
+
+## Builds
+
+The project has gone through three generations. Each was measured against the previous one by the same scorer.
+
+| Build | Experts per layer | Expert format | Weights in memory | State |
+|---|---|---|---|---|
+| **REAP-192** (A192) | 192 of 384 | Q2_K/Q3_K, ~2.85 bpw | 106.9 GiB (FP8 dense) | Released Oct 2026 (below) |
+| **F-A** (FA206) | 206 | GPTQ K-quants | — | Failed its gate on 11-25: better overall, but worse on English code, finance, general and science |
+| **U312** (current spine) | **312 of 384** | **D2: mostly IQ1_M (1.75 bpw)**, 77 super-experts MXFP4 | **~94 GiB** with the NVFP4 overlay | Promoted 11-26; under final evaluation (S10), not released |
+
+### Why U312 keeps more experts at fewer bits
+
+Our earlier GLM-5.3 work measured that pruning an expert costs far more quality per byte saved than quantizing it,
+at least in the 4-bit regime. Fake-quant replay arms at **matched bytes** (S2-lite: U256, U288, U312 and U320 against
+the F-A anchor) confirmed it here: spending the byte budget on more experts at about 1.75 bpw beats fewer experts at
+about 2.85 bpw. U312 is the largest keep-set that fits the expert byte ledger.
+
+Making 1.75-bit experts fast needed a new kernel. The **D2** format stores IQ1_M/IQ2 grids as an e4m3 lattice that
+the GPU decodes from shared-memory tables straight into tensor-core MMA. It streams **580–640 G weights/s**, the same
+rate as the Q2_K kernel, while reading 22–33% fewer bytes ([`docs/D2_KERNEL.md`](docs/D2_KERNEL.md)). Decode is
+bit-identical for any batch size M=1..8, which is what lets speculative decoding stay exact.
+
+### Head to head: U312 vs A192
+
+Both builds were scored by the same engine on 23 held-out text rows (159,636 tokens), mostly tool-call transcripts
+and multilingual text.
+
+| | A192 | U312 | difference [95% CI] |
+|---|---|---|---|
+| kl32 to the original model (lower is better) | 1.026 | **0.718** | −0.308 [−0.472, −0.170] |
+| top-1 agreement | 0.710 | **0.759** | |
+| multilingual kl32 (4 rows) | 1.881 | **0.936** | −0.944 |
+| tool-call (DSML) block kl32 (13 rows) | 0.149 | **0.068** | −0.081 |
+| code (1 row, no noise estimate) | 0.103 | 0.113 | +0.010 |
+
+These rows are a different, harder set than the release's confirm split, so the A192 numbers here are not comparable
+with the release table below.
+
+## The CUDA server
+
+[`cuda/`](cuda/) is a from-scratch CUDA engine and an OpenAI-compatible server (`v41_server`) for this one model on
+`sm_110a`. Its main parts:
+
+- **Model support:** MLA attention with the sparse indexer, hash and noaux_tc routers, D2/K-quant/MXFP4 expert
+  kernels, NVFP4 dense GEMVs, the Engram row store, a long-context KV arena (benchmarked at 200k tokens), and the native MTP drafter for speculative
+  decoding.
+- **Exact speculative decoding:** every verify width runs through M-exact kernels, so the speculative output must be
+  md5-identical to plain decoding. That is a speed-gate condition, not an aspiration.
+- **Measured efficiency:** the A192 build decodes at about 74% of the measured bandwidth roofline. Every speedup since
+  the first working build (8.10 → 25 tok/s plain) kept greedy outputs identical
+  ([`docs/ZENITH_LOOP.md`](docs/ZENITH_LOOP.md)).
+
+Measured speeds (tok/s, one stream, greedy):
+
+| Build | 8k plain | 8k speculative | 200k plain | 200k speculative | Prefill at 8k |
+|---|---:|---:|---:|---:|---:|
+| A192 | 25.0 | 32.8 | — | — | 556 |
+| F-A | 25.7 | 34.3 | 23.9 | 31.7 | 556 |
+| **U312** | **24.9** | **29.0** | **23.4** | **28.0** | **324** |
+
+U312's prefill is slower because the D2 path does not yet have a batched prefill kernel. That is runbook item 10.
+
+## How we measure
+
+- **Teacher-forced agreement, scored by the real engine.**
+  - The unpruned model's top-32 log-probabilities are cached once for every evaluation row. That teacher pass runs on
+    the same Thor, layer by layer.
+  - Each candidate build is then run teacher-forced through the actual CUDA engine, not a Python simulation. The
+    scorer reports kl32 (KL over the teacher's top 32) and top-1 agreement per token.
+  - An engine-vs-simulation control checks the harness itself (S5 G3).
+- **Held-out rows only.** Rows marked held out never enter any saliency bank, imatrix, keep-set or recovery fit.
+- **Row-cluster statistics.** Confidence intervals are bootstrapped over documents, not tokens. Tokens in one document
+  are not independent, and buckets with fewer than 4 rows are reported but never gated on.
+- **Pre-registered gates.** Each stage writes its pass rule into `docs/SPRINT_LOG.md` before the data exists.
+  - A typical promotion rule: overall CI upper bound < 0, no well-sampled bucket clearly worse, and speed gates
+    passing.
+  - The speed gates: AR ≥ 24 tok/s at 8k, ≥ 15 at 200k, speculative md5 equal to plain, deterministic, and ≥ 2 GiB
+    MemAvailable at 200k.
+  - Amendments are dated and say why.
+- **Negative results stay in the record.** Recent ones:
+
+| Attempt | Result | Why it was dropped |
+|---|---|---|
+| S7: keep attention in FP8 instead of NVFP4 | kl32 −0.049 (better) | 8k decode fell to 20.2 tok/s. Attention is read every token, so +1.3 GiB of FP8 weights is about +22% bytes per token: a bandwidth cost no kernel can remove ([`docs/QUALITY_LEVERS.md`](docs/QUALITY_LEVERS.md)) |
+| S7: shared experts in FP8, by layer band | up to −0.08 on 2 rows | +3.7 GiB per band, over the memory budget |
+| S6: router-bias match toward unpruned routing | routing distance 0.057 → 0.043, kl32 −0.0004 [−0.004, +0.003] | No end-to-end effect: routing is not where U312 loses |
+| Per-expert healing (release and GLM-5.3) | proxies improved | End-to-end argmax agreement did not, or got worse |
+
+The evaluation ladder for the final build:
+
+- **L1:** every held-out text row, U312 against F-A and A192. Running now.
+- **L1b:** at least 2,000 tool-call turns, scored at the decision tokens.
+- **L2:** about 900 free-running prompts across 21 suites at pinned generation settings: instruction following,
+  MMLU-Pro, tool calls, code, math, finance, science and security. A loop shows up as an answer that hits its length
+  cap.
+
+## The cold tier (planned)
+
+U312 drops 72 experts per layer. The cold tier would keep them on the NVMe drive and load one only when a token routes
+to it.
+
+- **The budget is measured.** The NVMe does about 1.9 GB/s sequential reads. But any background read stream slows the
+  Engram lookups:
+
+| Background read | Engram p95 latency |
+|---|---|
+| 0.5 GB/s | 1.2 ms |
+| 1.0 GB/s | 2.2 ms |
+| 1.5 GB/s | 4.6 ms |
+
+- **So the cold tier gets a hard 0.5 GB/s cap.** At ~25 tok/s that is about 20–25 MB per token, about one cold-expert
+  load across the whole model per token.
+- **It only helps where routing to pruned experts is rare.** That covers rare topics. It cannot make a model twice as
+  big fit.
+- **During prefill a loaded expert serves the whole chunk,** so the cost amortizes.
+- **Status:** it is scheduled after the S10 evaluation, with its own pre-registered gate.
+
+## Other 128 GB unified-memory machines (DGX Spark)
+
+| | Jetson AGX Thor | DGX Spark |
+|---|---|---|
+| Memory | 128 GB LPDDR5X unified | 128 GB LPDDR5X unified |
+| GPU arch | `sm_110a` (tcgen05 available) | `sm_121a` (no tcgen05) |
+| This repo | Tested | **Not tested** |
+
+The memory plan carries over unchanged: same budget, same Engram-on-NVMe idea. The format (D2, NVFP4 overlay) is
+architecture-neutral. The CUDA engine is built for `sm_110a`. A Spark build would need the kernels that use
+Thor-only instructions to fall back to their non-tcgen05 paths, plus a fresh bandwidth calibration. We have not done
+that yet, so treat Spark support as plausible, not shown. The llama.cpp route (GGUF REAP-192) is the more portable one
+today.
+
+## Status (2026-11-27)
+
+- **Released (Oct 2026): REAP-192.** MXFP4 master, Thor build, GGUF and the llama.cpp fork. Details below.
+- **In progress: the U312 generation** (sprint log in [`docs/SPRINT_LOG.md`](docs/SPRINT_LOG.md)).
+  - Done:
+    - S1 calibration banks;
+    - S2-lite (choose K at matched bytes);
+    - S5 build and head to head (U312 promoted);
+    - S6 recovery (closed, no gain);
+    - S7 dense precision islands (closed, speed).
+  - Running: S10 evaluation.
+  - Next:
+    - the write-up and a private Hugging Face upload;
+    - the cold tier (S8);
+    - D2 batched prefill.
+  - U312 weights stay private until the L2 results exist.
+
+## Released artifacts: REAP-192 (October 2026)
 
 | Artifact | Format | State |
 |---|---|---|
@@ -21,7 +199,7 @@ the unpruned model: agreement with it is about 80% top-1 on held-out text, and m
 
 See [`llamacpp/NEXT.md`](llamacpp/NEXT.md) for what is left on long context.
 
-## Results
+### Results (REAP-192)
 
 The evaluation is a teacher-forced comparison against the unpruned model. It runs on a pre-registered confirm split
 of held-out documents that no pruning or quantization decision saw: 26 documents, 185,565 scored tokens. Top-1 is
@@ -62,7 +240,7 @@ The CUDA server's plain decode runs at about 74% of the reachable bandwidth roof
 against 247 GB/s measured with TMA bulk copies ([`docs/zenith/LEDGER.md`](docs/zenith/LEDGER.md)). Every speedup since the first working build (8.10 tok/s) kept
 greedy ids identical. The history is in [`docs/ZENITH_LOOP.md`](docs/ZENITH_LOOP.md) and [`docs/zenith/`](docs/zenith/).
 
-## Method
+### Method (REAP-192 pipeline)
 
 ```
 DeepSeek-V4.1-Flash-1017 (384 experts/layer, MXFP4 experts, 763B)
@@ -86,6 +264,7 @@ DeepSeek-V4.1-Flash-1017 (384 experts/layer, MXFP4 experts, 763B)
   ([`llamacpp/ENGRAM_ROWFILE.md`](llamacpp/ENGRAM_ROWFILE.md)).
 - **Execution.** One Thor ran every stage unattended under systemd, one model-loading process at a time
   ([`ops/chain.sh`](ops/chain.sh), [`ops/chain2.sh`](ops/chain2.sh)).
+
 
 ## Getting started
 

@@ -1,0 +1,68 @@
+{
+ "tab": {
+  "256": {
+   "SG1_bytes": true,
+   "SG2_guards": true,
+   "SG3_caps": true,
+   "SG5_gap": true,
+   "gap": 2.901243465787553e-06,
+   "obj": 0.3109604944478076,
+   "level_counts": {
+    "IQ1_M": 3810,
+    "IQ2_XXS": 2283,
+    "IQ2_XS": 3281,
+    "Q2_K": 0,
+    "Q3_K": 725,
+    "MXFP4": 141
+   },
+   "SG6_rerun_same": true,
+   "bytes": 97563985920,
+   "sha": "bed9ab3a9d6d09ec"
+  },
+  "288": {
+   "SG1_bytes": true,
+   "SG2_guards": true,
+   "SG3_caps": true,
+   "SG5_gap": true,
+   "gap": -1.5854757357353464e-15,
+   "obj": 0.2800983956049591,
+   "level_counts": {
+    "IQ1_M": 7630,
+    "IQ2_XXS": 2398,
+    "IQ2_XS": 1289,
+    "Q2_K": 0,
+    "Q3_K": 107,
+    "MXFP4": 96
+   },
+   "SG4_dominance": true,
+   "SG6_rerun_same": true,
+   "bytes": 97564262400,
+   "sha": "55a1edf435902f3c"
+  },
+  "312": {
+   "SG1_bytes": true,
+   "SG2_guards": true,
+   "SG3_caps": true,
+   "SG5_gap": true,
+   "gap": 7.054104834599213e-05,
+   "obj": 0.31355362698392014,
+   "level_counts": {
+    "IQ1_M": 12363,
+    "IQ2_XXS": 23,
+    "IQ2_XS": 12,
+    "Q2_K": 0,
+    "Q3_K": 5,
+    "MXFP4": 77
+   },
+   "SG6_rerun_same": true,
+   "bytes": 97563709440,
+   "sha": "3581105b96a86a97"
+  },
+  "seed_K": 288
+ },
+ "hand_mix": {
+  "obj": 0.3000489837783452,
+  "bytes": 97564262400
+ },
+ "a192_obj": 0.5849960546870623
+}

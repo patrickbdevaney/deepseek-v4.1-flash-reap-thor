@@ -68,6 +68,11 @@ struct LayerW {
     const float *hc_ffn_fn = nullptr, *hc_ffn_base = nullptr, *hc_ffn_scale = nullptr;
     const uint16_t* gate_w = nullptr; const float *gate_bias = nullptr, *gate_bias_vl = nullptr;
     Experts ex;
+    // D2 builds (item 4): the gate has rows for every expert (gate_rows, 384) and rmask.slot_of maps a row to its
+    // resident slot (-1 = not resident). gate_rows == 0: the gate's rows ARE the experts (every other build).
+    int gate_rows = 0;
+    v41k::RouteMask rmask;
+    bool slots_are_rows = true;          // slot_of[r] is r or -1: route_budget (scores indexed by row) stays valid
     const uint8_t *sh_w1 = nullptr, *sh_w1s = nullptr, *sh_w2 = nullptr, *sh_w2s = nullptr, *sh_w3 = nullptr, *sh_w3s = nullptr;
     const uint8_t *eg_wkv = nullptr, *eg_wkv_s = nullptr; const uint16_t *eg_q = nullptr, *eg_k = nullptr;
 };
@@ -75,6 +80,10 @@ struct LayerW {
 struct Model {
     std::unique_ptr<Store> store;
     std::unique_ptr<Store> overlay;      // NVFP4 dense overlay, names "layers.L.<tensor>"; its FP8 twins are never loaded
+    // D2 pools (integration items 2-5): the per-layer pool spec, from thor.json "pools" or a sidecar directory
+    // (V41_D2_SIDECAR=DIR: DIR/pools.json + DIR/*.safetensors, names resolved sidecar first, then the build)
+    std::unique_ptr<Store> d2side;
+    std::string pools_json;
     std::vector<LayerW> layers;          // index = layer id; only `loaded` ones are valid
     std::vector<bool> loaded;
     const uint16_t *embed = nullptr, *head = nullptr, *norm = nullptr;

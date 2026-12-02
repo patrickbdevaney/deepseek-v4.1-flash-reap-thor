@@ -1,0 +1,32 @@
+{
+ "why": "iso-byte sweep (pipeline-plan/ISOBYTE_SWEEP.md). Registered 2026-11-18 before any sweep measurement exists. Amendments only as a chained entry with reason, never by editing these values.",
+ "reference_arm": "thorA (shipped A192, Q2_K/Q3_K, 96,082,329,600 expert bytes); paired per token against its cached s10 confirm-split replay metrics (same rows, same teacher)",
+ "iso_byte": {"expert_plus_router_bytes_max": 96161034240, "rule": "every arm's routed experts + router rows <= A192's; dense path, Engram, drafter, vision unchanged"},
+ "G1_proxy": {
+  "split": "screen, 6 rows (subset fixed by hash in the probe plan)",
+  "rule": "solver allocations are trusted only if, over the P1 probe arms, Spearman(predicted d_kl32, measured d_kl32) >= 0.7 pooled AND >= 0.5 in every guarded bucket with >= 3 probes, AND the measured prune-vs-quant exchange rate gamma lies within [0.5x, 2x] of the fit used to produce the candidates",
+  "on_fail": "re-fit gamma/eps_power from the probes, re-solve, and if the re-fit still fails, fall back to the uniform-count grid (192/224/256/288) measured directly; no non-uniform arm ships on proxy alone"
+ },
+ "G2_frontier": {
+  "split": "confirm (26 rows, 185,565 tokens), row-cluster bootstrap 95% CI, McNemar on top-1",
+  "overall": "d_kl32 (arm - thorA) CI hi < 0 AND top-1 McNemar z >= +1.96",
+  "per_bucket_noninferiority": {"buckets": ["general", "multilingual", "agentic", "code", "vision", "math", "science", "finance"], "max_d_kl32_ci_hi": 0.02, "max_d_top1_drop": 0.005},
+  "multilingual": "must IMPROVE on thorA (d_kl32 CI hi < 0): it is the bucket the 192 prune is known to lose",
+  "pick": "lowest overall kl32 among arms passing; ties (CIs overlapping) broken by decode ms/token"
+ },
+ "G3_serving": {
+  "decode": "AR tok/s >= 0.90 x thorA on the H6 held-out set (ops/bench/heldout_prompts.jsonl), same binary, same seqmax, paired runs; spec3 per-domain reported",
+  "prefill": "8k prefill tok/s >= 0.80 x thorA",
+  "memory": "measured peak resident <= 117 GiB at seqmax 1,048,576 with drafter + vision loaded; Engram from the NVMe row store",
+  "exactness": "consistency gate PASS (decode == prefill), teacher-forced KL vs the replay arm within 0.02"
+ },
+ "G4_tasks": {
+  "suites": "paired, same prompts, effort and max_tokens pinned (eval-pin-generation-config), served identity asserted in every result; >= 300 items per suite or >= 3 samples per item",
+  "noninferiority_vs_thorA": "every suite: paired difference CI lo >= -2 pp",
+  "loops": "loop/cap-hit rate (finish_reason length or detected repetition) <= thorA's, paired",
+  "bar_claim": "'beats Qwen3.8-Flash-Next NVFP4' may be written only for suites where the paired difference has p < 0.05 (BH over suites); otherwise report the numbers without the claim"
+ },
+ "G5_heal": {
+  "rule": "a heal/distill arm is adopted only if d_kl32 CI hi < 0 AND top-1 McNemar z > 0 AND loop rate not worse, all vs the same allocation unhealed (the s10 heal lesson: NLL alone is not evidence)"
+ }
+}

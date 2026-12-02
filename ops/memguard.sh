@@ -81,18 +81,24 @@ napp(){ if [ -e /proc/self/fd/7 ]; then read -t "$POLL_S" -u 7 _x 2>/dev/null; e
 # pattern also matches any shell, pager or editor whose command line merely MENTIONS a licensed name (a Claude Code
 # `bash -c "... ops/s10_eval.py ..."` wrapper is always the newest), candidates whose comm is a shell/pager/editor/
 # agent are never selected (audit O1). V4.1: only this project's own stage processes are kill candidates.
+# 2026-11-24: the sprint's GPU jobs run from ops/fa, ops/s5, ops/d2, ops/s1, ops/bench (main repo and worktrees) and were
+# outside the licence, so a runaway fa.py unit could not be picked. Paths must be under ops/ of this project's checkouts.
 LICENCE=("ops/s[0-9][0-9][a-z]?_[a-z_]*\.py"
+         "/(deepseek-v4\.1-flash-reap-thor|v41-[a-z0-9]+)/ops/(fa|s5|s1|d2|bench)/[a-z0-9_]+\.py"
+         "ops/(fa/fa|s5/s2lite|s5/s5_build)\.py"
+         "gate_d2_|v41_unit_|d2_ab"
          "v41_decode|v41_server|gate_v41_|gemv_format_bench|v41-teacher-kld|test-backend-ops"
          "ref_dump\.py|v41_unit_ref\.py|convert_v41_reap\.py"
          "llama-(quantize|imatrix|cli|server|perplexity|completion)"
          "hf upload|huggingface_hub")
-NEVER_COMM=" bash sh dash zsh fish claude node less more vi vim nvim view nano emacs tail head cat grep egrep pgrep watch "
+NEVER_COMM=" bash sh dash zsh fish claude node less more vi vim nvim view nano emacs tail head cat grep egrep pgrep watch systemd-run timeout sudo tee git sed awk systemctl env nice setsid "
 licensed_cands(){ local pat q c cands=""
   for pat in "${LICENCE[@]}"; do
     for q in $(pgrep -f "$pat" 2>/dev/null); do
       case " $cands " in *" $q "*) continue ;; esac
       c=""; { read -r c < "/proc/$q/comm"; } 2>/dev/null || continue
       case "$NEVER_COMM" in *" $c "*) continue ;; esac
+      case "$(readlink "/proc/$q/cwd" 2>/dev/null):$(readlink "/proc/$q/exe" 2>/dev/null)" in ${MEMGUARD_OTHER_PROJECTS_GLOB:-*glm-5.3*}) continue ;; esac   # other projects (set MEMGUARD_OTHER_PROJECTS_GLOB)
       cands="$cands $q"
     done
   done

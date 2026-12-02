@@ -53,6 +53,23 @@ struct GenParams {
     // return true, or return false to leave this token unconstrained. A request with a mask runs plain AR
     // on the full head (no speculation, no suffix drafts, no two-stage head); masked logits are -inf.
     std::function<bool(uint32_t* bits)> mask;
+    // LAZY constraint (the tool-call envelope, llg_constraint.h): when set, `mask` is consulted -- and
+    // speculation, suffix drafts and the two-stage head are given up -- only for the steps at which this
+    // returns true; every other step runs the unconstrained path. Checked once per step, after on_token()
+    // saw the previous token. Tokens a verify already accepted past the moment it turns true are emitted
+    // as accepted (they are the target's own picks; the constraint takes over at the next sampled token).
+    std::function<bool()> mask_live;
+};
+
+// How a request's constraint applies, step by step -- Engine::generate's decision, kept here so the CPU gate
+// (tests/gate_llg.cpp, "engine replay") runs the same code. `masked`: a whole-request constraint, plain AR
+// throughout. `lazy`: mask_live() decides per step; while it is false the step is the unconstrained one
+// (speculation allowed), while true it is a mode-0 full-head step with the mask applied.
+struct MaskPlan {
+    bool masked = false, lazy = false;
+    explicit MaskPlan(const GenParams& p) : masked((bool)p.mask && !p.mask_live), lazy((bool)p.mask && (bool)p.mask_live) {}
+    bool live(const GenParams& p) const { return masked || (lazy && p.mask_live()); }
+    bool may_speculate() const { return !masked; }
 };
 
 // Per-request speculation telemetry. `tok_per_verify` is one number summarising a chain of

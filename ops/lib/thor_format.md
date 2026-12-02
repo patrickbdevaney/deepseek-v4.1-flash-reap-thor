@@ -73,7 +73,7 @@ Each layer and projection is **stacked** into one tensor.
 
 The layouts are verified against llama.cpp's `gguf-py` `dequantize_blocks` in `ops/tests/test_post.py`. The CUDA server can port llama.cpp's MIT `dequantize_q*_K` / `vec_dot_q*_K` for exactly these bytes. A GGUF `ffn_{gate,up,down}_exps` tensor with ne = `[in, out, n]` has the same byte order as `[n, out, row_bytes]`, so the bytes could be copied verbatim (the current s09 does not; it quantizes from the master).
 
-Q5_K, Q6_K and the IQ types are reserved. s07 v1 does not produce them, and a reader must refuse an unknown qtype. The trellis types KT2 / KT3 are defined below; only the `thor-trellis` sub-arm produces them.
+Q5_K, Q6_K and the IQ types are reserved (the D2 sub-arm below consumes IQ blocks only as converter input). s07 v1 does not produce them, and a reader must refuse an unknown qtype. The trellis types KT2 / KT3 are defined below; only the `thor-trellis` sub-arm produces them.
 
 **Bit-exact MXFP4 (arm B):** `qtype = "MXFP4_SRC"`.
 
@@ -104,6 +104,24 @@ Written by `s07_quant.py thor-trellis` into `$V41_WORK/thor/A<n>kt`. It is adopt
 **Value.** For window `s`, compute `x = s·89226354 + 64248484 (mod 2³²)` and `m = (x & 0x8fff8fff) ^ 0x3b603b60`. The value is `fp32(fp16(m & 0xffff)) + fp32(fp16(m >> 16))` (QTIP's 3INST codebook) times `fp32(kt_scale)`, with separate roundings. The decoders `DecKT<2|3>` in `cuda/kernels/v41/v41_gemv.cuh` are held bit-exact to `kt.dequant` on the host (`gate_kt_host`) and on the device (`gate_v41_units`).
 
 **Encoder.** Block LDLQ over 128-column groups of the rotated weights, with the rotated Hessian `R H Rᵀ` from the same calibration tokens GPTQ uses. Each block is encoded by a tail-biting Viterbi over the 4096 window states (`cuda/kernels/v41/kt_viterbi.cu`, states identical to `kt.viterbi`), then the per-block scale is refit by weighted least squares and stored as fp16. `thor.json["kt"]` records the parameters.
+
+### D2 experts and typed pools (`d2` sub-arm; branch d2-lattice, `docs/D2_KERNEL.md`)
+
+Produced by `cuda/tools/d2/d2_convert.py convert` from a build whose IQ tensors carry ggml blocks. **No ggml type carries these bytes**; the converter's round trip (D2 → ggml blocks) is the bridge back to llama.cpp.
+
+| qtype | source | stored | per 256 × 1 row-superblock |
+|---|---|---|---|
+| `D2_IQ2_XXS` | ggml IQ2_XXS (D2 levels) | `layers.L.ffn.experts.<pool>.wX.d2` U8 `[n, d2_bytes]` | 66 B |
+| `D2_IQ2_XS` | ggml IQ2_XS (D2 levels) | same | 74 B |
+| `D2_IQ1_M` | ggml IQ1_M, bit for bit | same | 56 B |
+
+`d2_bytes = out × in/256 × bytes` is a multiple of 16 (asserted), and every tensor starts 256-byte aligned. Fragment order is 16-row tiles × 256-weight superblocks, with the IQ2 sign re-code `c = b0 b1 b2 p b4 b5 b6`. The tensor records `src_qtype`. The IQ2 magnitudes are the build's levels, not ggml's {8, 25, 43}: `d2-tables.safetensors` holds `d2.table.<fmt>` (U8, the shared-memory table the kernel takes as an argument) and `d2.levels.<fmt>` (F32 [3]), and `thor.json["d2"]` records the levels, the converter version and the source sha. The server serves the build's table, so a level change is a re-convert, not a rebuild.
+
+**Pools.** `thor.json["pools"]["L"] = {"n_slots": S, "pools": [{"lo", "hi", "q13", "q2", "src": {"w1": {"t", "first"}, ...}}]}`. The pools tile the slots `[0, S)` in order, so each pool is a contiguous id range. `q13` and `q2` are each one of Q2_K / Q3_K / MXFP4_SRC / D2_*. Slot `e` of a pool is stacked index `first + e − lo` of its tensor.
+
+**Tier rung.** A pool can also be a tier rung: `split13` = R rows and `lo13` = a D2 qtype. Rows `[0, R)` of w1/w3 are in `q13` (K-quant) under `src.w1`/`src.w3`, and the rest are in `lo13` under `src.w1.lo`/`src.w3.lo`. w2 is split the same way with `split2` and `lo2`, except it splits columns `[0, R)` of the input dimension. R is a multiple of 256. The two w2 halves are summed in registers in a fixed order.
+
+**Router.** The gate keeps rows for every teacher expert (384), with `layers.L.ffn.gate.slot_of` I32 [384] mapping each row to its resident slot, or −1 for a row that is not resident. Selection runs over the resident rows only, ranking by the biased key (ties go to the lower row). The weights are the unbiased scores at the chosen rows, renormalised. The output id is the slot. `V41_D2_SIDECAR=DIR` (pools.json + safetensors, resolved before the build) overlays all of this onto an existing build for testing.
 
 ### Routing semantics consumers must reproduce
 

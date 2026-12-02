@@ -114,3 +114,25 @@ def gather_windowed(table: np.memmap, ids: np.ndarray, out: np.ndarray, *, windo
             out[sel] = block[flat[sel] - a]
         if on_window is not None:
             on_window(w)
+
+
+ROWFILE_DATA_OFF = 4096   # ops/s09_engram_rowfile.py: 4 KiB header, then rows of [256 B fp8 values | 8 B E8M0 scales]
+ROWFILE_ROW = 264
+
+
+def rowfile_memmap(path: Path) -> np.memmap:
+    """[n_rows, 264] uint8 memmap over a .v41rows file (bit-exact re-layout of shards 47/48, same row order)."""
+    with open(path, "rb") as fh:
+        assert fh.read(8) == b"V41ENGR1", f"not a V41ENGR1 row file: {path}"
+    n = (os.path.getsize(path) - ROWFILE_DATA_OFF) // ROWFILE_ROW
+    return np.memmap(path, dtype=np.uint8, mode="r", offset=ROWFILE_DATA_OFF, shape=(n, ROWFILE_ROW))
+
+
+def gather_windowed_split(table: np.memmap, ids: np.ndarray, outs, **kw) -> None:
+    """gather_windowed over a combined-row table, scattering column ranges into several outputs in ONE
+    sequential sweep. outs = [(out_array, col_lo, col_hi), ...]."""
+    class _Tee:
+        def __setitem__(self, sel, block):
+            for o, lo, hi in outs:
+                o[sel] = block[:, lo:hi]
+    gather_windowed(table, ids, _Tee(), **kw)

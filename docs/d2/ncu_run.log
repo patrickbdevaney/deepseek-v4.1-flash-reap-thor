@@ -1,0 +1,17 @@
+[gpuq] d2-ncu1 start 2026-11-23T17:40:24-05:00 rev 695e9ff
+==PROF== Connected to process 4109489 (/tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/gate_d2_prof)
+==PROF== Profiling "k_d2m": 0%....50%....100% - 40 passes
+prof F0 H0 SM1 pass 0 done
+==PROF== Disconnected from process 4109489
+==PROF== Report: /tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/ncu_0_0_1_0.ncu-rep
+==PROF== Connected to process 4109682 (/tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/gate_d2_prof)
+==PROF== Profiling "k_d2m": 0%....50%....100% - 40 passes
+prof F2 H0 SM1 pass 0 done
+==PROF== Disconnected from process 4109682
+==PROF== Report: /tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/ncu_2_0_1_0.ncu-rep
+==PROF== Connected to process 4109862 (/tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/gate_d2_prof)
+==PROF== Profiling "k_d2m": 0%....50%....100% - 40 passes
+prof F0 H0 SM1 pass 1 done
+==PROF== Disconnected from process 4109862
+==PROF== Report: /tmp/claude-2002/-home-patrickd/3952824c-51a0-4b40-aa8e-acf3b3b02ab9/scratchpad/ncu_0_0_1_1.ncu-rep
+[gpuq] d2-ncu1 rc=0 16 s

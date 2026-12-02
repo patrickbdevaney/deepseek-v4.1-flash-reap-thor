@@ -1,0 +1,107 @@
+{
+ "config": {
+  "runtime": "cuda",
+  "budget": "envelope",
+  "envelope_gib": 117.0,
+  "reserve_gib": 8.0,
+  "overlay": true,
+  "drafter": true,
+  "vision": true,
+  "kv": "measured"
+ },
+ "fixed": {
+  "dense_path": 7201860320,
+  "dspark_drafter": 7932874632,
+  "vision": 970536960,
+  "kv_state_1m": 1782411427,
+  "runtime_reserve": 8589934592,
+  "total": 26477617931
+ },
+ "budget_bytes": 99150175477,
+ "uniform": [
+  {
+   "n_keep": 384,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.4568959665445633,
+   "budget_bytes": 99150175477,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 320,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.748738484506254,
+   "budget_bytes": 99150175477,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 288,
+   "runtime": "cuda",
+   "max_bpw_continuous": 1.9433001631473807,
+   "budget_bytes": 99150175477,
+   "fits": false,
+   "lo": null
+  },
+  {
+   "n_keep": 256,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.1865022614487897,
+   "budget_bytes": 99150175477,
+   "fits": true,
+   "lo": "KT2",
+   "hi": "Q2_K",
+   "layers_hi": 4,
+   "expert_bytes": 98524200960,
+   "used_bytes": 98629140480,
+   "slack_bytes": 521034997,
+   "avg_bpw": 2.175,
+   "decode_expert_bytes_per_token": 2309160960,
+   "envelope": {
+    "resident_total": 125106758411,
+    "envelope": 125627793408,
+    "margin": 521034997
+   }
+  },
+  {
+   "n_keep": 224,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.4991906735506006,
+   "budget_bytes": 99150175477,
+   "fits": true,
+   "lo": "KT2",
+   "hi": "Q2_K",
+   "layers_hi": 29,
+   "expert_bytes": 98594979840,
+   "used_bytes": 98686801920,
+   "slack_bytes": 463373557,
+   "avg_bpw": 2.4875,
+   "decode_expert_bytes_per_token": 2640936960,
+   "envelope": {
+    "resident_total": 125164419851,
+    "envelope": 125627793408,
+    "margin": 463373557
+   }
+  },
+  {
+   "n_keep": 192,
+   "runtime": "cuda",
+   "max_bpw_continuous": 2.9161085563530156,
+   "budget_bytes": 99150175477,
+   "fits": true,
+   "lo": "Q2_K/Q3_K",
+   "hi": "KT3",
+   "layers_hi": 3,
+   "expert_bytes": 98966568960,
+   "used_bytes": 99045273600,
+   "slack_bytes": 104901877,
+   "avg_bpw": 2.9130208333333334,
+   "decode_expert_bytes_per_token": 3092705280,
+   "envelope": {
+    "resident_total": 125522891531,
+    "envelope": 125627793408,
+    "margin": 104901877
+   }
+  }
+ ]
+}

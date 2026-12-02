@@ -1,0 +1,380 @@
+{
+ "per_suite": {
+  "chain.smartbugs_curated": {
+   "A192": {
+    "n": 143,
+    "trunc": 1,
+    "loop": 0
+   },
+   "U312": {
+    "n": 143,
+    "trunc": 6,
+    "loop": 2
+   },
+   "FA206": {
+    "n": 143,
+    "trunc": 6,
+    "loop": 2
+   }
+  },
+  "cyberdef.ctibench_rcm": {
+   "A192": {
+    "n": 100,
+    "trunc": 7,
+    "loop": 0
+   },
+   "U312": {
+    "n": 100,
+    "trunc": 0,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 100,
+    "trunc": 6,
+    "loop": 2
+   }
+  },
+  "cyberdef.ctibench_vsp": {
+   "A192": {
+    "n": 100,
+    "trunc": 7,
+    "loop": 3
+   },
+   "U312": {
+    "n": 100,
+    "trunc": 5,
+    "loop": 3
+   },
+   "FA206": {
+    "n": 100,
+    "trunc": 5,
+    "loop": 2
+   }
+  },
+  "cyberdef.cybermetric": {
+   "A192": {
+    "n": 100,
+    "trunc": 2,
+    "loop": 1
+   },
+   "U312": {
+    "n": 100,
+    "trunc": 0,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 100,
+    "trunc": 1,
+    "loop": 1
+   }
+  },
+  "gamedev.humanevalpack_cpp": {
+   "A192": {
+    "n": 150,
+    "trunc": 3,
+    "loop": 1
+   },
+   "U312": {
+    "n": 150,
+    "trunc": 5,
+    "loop": 3
+   },
+   "FA206": {
+    "n": 150,
+    "trunc": 1,
+    "loop": 1
+   }
+  },
+  "gamedev.humanevalpack_rust": {
+   "A192": {
+    "n": 150,
+    "trunc": 4,
+    "loop": 1
+   },
+   "U312": {
+    "n": 150,
+    "trunc": 53,
+    "loop": 45
+   },
+   "FA206": {
+    "n": 150,
+    "trunc": 15,
+    "loop": 10
+   }
+  },
+  "guard.ifeval": {
+   "A192": {
+    "n": 120,
+    "trunc": 4,
+    "loop": 1
+   },
+   "U312": {
+    "n": 120,
+    "trunc": 3,
+    "loop": 1
+   },
+   "FA206": {
+    "n": 120,
+    "trunc": 11,
+    "loop": 0
+   }
+  },
+  "guard.mmlu_pro": {
+   "A192": {
+    "n": 98,
+    "trunc": 17,
+    "loop": 6
+   },
+   "U312": {
+    "n": 98,
+    "trunc": 9,
+    "loop": 4
+   },
+   "FA206": {
+    "n": 98,
+    "trunc": 17,
+    "loop": 4
+   }
+  },
+  "guard.toolcall_parse": {
+   "A192": {
+    "n": 24,
+    "trunc": 0,
+    "loop": 0
+   },
+   "U312": {
+    "n": 24,
+    "trunc": 0,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 24,
+    "trunc": 0,
+    "loop": 0
+   }
+  },
+  "guard.toolfmt": {
+   "A192": {
+    "n": 0,
+    "trunc": 0,
+    "loop": 0
+   },
+   "U312": {
+    "n": 0,
+    "trunc": 0,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 0,
+    "trunc": 0,
+    "loop": 0
+   }
+  },
+  "lifesci.medcalc": {
+   "A192": {
+    "n": 150,
+    "trunc": 49,
+    "loop": 28
+   },
+   "U312": {
+    "n": 150,
+    "trunc": 35,
+    "loop": 28
+   },
+   "FA206": {
+    "n": 150,
+    "trunc": 64,
+    "loop": 36
+   }
+  },
+  "lifesci.medxpertqa": {
+   "A192": {
+    "n": 150,
+    "trunc": 69,
+    "loop": 11
+   },
+   "U312": {
+    "n": 150,
+    "trunc": 21,
+    "loop": 5
+   },
+   "FA206": {
+    "n": 150,
+    "trunc": 81,
+    "loop": 12
+   }
+  },
+  "mlsys.kernelbench_l1": {
+   "A192": {
+    "n": 100,
+    "trunc": 57,
+    "loop": 19
+   },
+   "U312": {
+    "n": 100,
+    "trunc": 84,
+    "loop": 22
+   },
+   "FA206": {
+    "n": 100,
+    "trunc": 51,
+    "loop": 16
+   }
+  },
+  "quant.financereasoning_pot": {
+   "A192": {
+    "n": 237,
+    "trunc": 28,
+    "loop": 4
+   },
+   "U312": {
+    "n": 237,
+    "trunc": 48,
+    "loop": 13
+   },
+   "FA206": {
+    "n": 237,
+    "trunc": 41,
+    "loop": 7
+   }
+  },
+  "quanttheory.financereasoning": {
+   "A192": {
+    "n": 30,
+    "trunc": 0,
+    "loop": 0
+   },
+   "U312": {
+    "n": 30,
+    "trunc": 1,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 30,
+    "trunc": 0,
+    "loop": 0
+   }
+  },
+  "quanttheory.theoremqa_fin": {
+   "A192": {
+    "n": 30,
+    "trunc": 3,
+    "loop": 0
+   },
+   "U312": {
+    "n": 30,
+    "trunc": 3,
+    "loop": 1
+   },
+   "FA206": {
+    "n": 30,
+    "trunc": 5,
+    "loop": 1
+   }
+  },
+  "quantum.qiskit_he": {
+   "A192": {
+    "n": 138,
+    "trunc": 8,
+    "loop": 5
+   },
+   "U312": {
+    "n": 138,
+    "trunc": 21,
+    "loop": 14
+   },
+   "FA206": {
+    "n": 138,
+    "trunc": 15,
+    "loop": 9
+   }
+  },
+  "quantum.qiskit_he_hard": {
+   "A192": {
+    "n": 138,
+    "trunc": 16,
+    "loop": 11
+   },
+   "U312": {
+    "n": 138,
+    "trunc": 49,
+    "loop": 31
+   },
+   "FA206": {
+    "n": 138,
+    "trunc": 33,
+    "loop": 23
+   }
+  },
+  "robotics.eai_goal": {
+   "A192": {
+    "n": 300,
+    "trunc": 0,
+    "loop": 0
+   },
+   "U312": {
+    "n": 300,
+    "trunc": 1,
+    "loop": 0
+   },
+   "FA206": {
+    "n": 300,
+    "trunc": 1,
+    "loop": 0
+   }
+  },
+  "rtl.rtllm": {
+   "A192": {
+    "n": 50,
+    "trunc": 2,
+    "loop": 0
+   },
+   "U312": {
+    "n": 50,
+    "trunc": 18,
+    "loop": 14
+   },
+   "FA206": {
+    "n": 50,
+    "trunc": 8,
+    "loop": 4
+   }
+  },
+  "rtl.verilogeval_v2": {
+   "A192": {
+    "n": 156,
+    "trunc": 10,
+    "loop": 3
+   },
+   "U312": {
+    "n": 156,
+    "trunc": 40,
+    "loop": 26
+   },
+   "FA206": {
+    "n": 156,
+    "trunc": 21,
+    "loop": 14
+   }
+  }
+ },
+ "totals": {
+  "A192": [
+   2464,
+   287,
+   94
+  ],
+  "U312": [
+   2464,
+   402,
+   212
+  ],
+  "FA206": [
+   2464,
+   382,
+   144
+  ]
+ },
+ "tail": 3000,
+ "minrep": 5
+}

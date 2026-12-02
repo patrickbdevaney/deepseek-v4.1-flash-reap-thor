@@ -13,6 +13,7 @@
 #include "v41_gemv.cuh"
 #include "v41_kq_fast.cuh"
 #include "v41_kq_mma.cuh"
+#include "v41_d2_pool.cuh"
 #include <cub/block/block_scan.cuh>
 #include <cub/block/block_radix_sort.cuh>
 #include <cstdio>
@@ -151,10 +152,16 @@ bool router_permute(uint16_t* Wg, int E, int K, cudaStream_t st) {
 // Prefill: a CTA serves RP_TM tokens with the same register-resident row slice (the gate was re-read from
 // L2 once per token: 2 MB x 256 rows = 2.1 ms a chunk); each (expert, token) chain is the decode one.
 static constexpr int RP_TM = 8;
+// D2 item 4 (mask != null): the gate has rows for ALL experts (384, the cold tier's too) and mask.slot_of[row] is the
+// resident slot of a row or -1. noaux_tc as before -- the biased score `sel` SELECTS, now only among resident rows
+// (rank over sel with every non-resident row at -inf; ties to the lower row), the UNBIASED score `sc` of the chosen
+// rows WEIGHTS (renormalised over them, x route_scale) -- and the output id is the slot. With every row resident
+// and slot_of = identity this is the unmasked kernel bit for bit. mask.ring (optional): the UNMASKED top-k rows per
+// token, entry (head + m) % cap, for the cold-tier miss statistics; router() advances *head by M afterwards.
 __global__ void __launch_bounds__(RP_WARPS * 32) k_router_p(float* wout, int* iout, float* sc_out, float* sel_out,
                                                             const float* x, const uint16_t* Wg, const float* bias,
                                                             const float* bias_vl, const uint8_t* img, int M, int E,
-                                                            int topk, float route_scale, int* rcnt, int tm) {
+                                                            int topk, float route_scale, int* rcnt, int tm, RouteMask mask) {
     constexpr int K = v41::DIM;
     __shared__ __align__(16) float xs[K];
     __shared__ int lastf[RP_TM];
@@ -210,12 +217,23 @@ __global__ void __launch_bounds__(RP_WARPS * 32) k_router_p(float* wout, int* io
     __syncthreads();
     if (threadIdx.x < nm) lastf[threadIdx.x] = atomicAdd(rcnt + m0 + threadIdx.x, 1) == (int)gridDim.x - 1;
     __syncthreads();
-    __shared__ float sv[512]; __shared__ int ids[16];
+    __shared__ float sv[512]; __shared__ int ids[16], tid[16];
     for (int mi = 0; mi < nm; ++mi) {
         if (!lastf[mi]) continue;                         // uniform across the CTA (smem flag)
         const int m = m0 + mi;
         __threadfence();
         for (int j = threadIdx.x; j < E; j += blockDim.x) sv[j] = __ldcg(sel_out + (size_t)m * E + j);
+        __syncthreads();
+        if (mask.ring) {                                  // unmasked top-k for the telemetry ring
+            for (int j = threadIdx.x; j < E; j += blockDim.x) {
+                const float v = sv[j]; int rank = 0;
+                for (int q = 0; q < E; ++q) { const float o = sv[q]; rank += (o > v) || (o == v && q < j); }
+                if (rank < topk) tid[rank] = j;
+            }
+            __syncthreads();
+        }
+        if (mask.slot_of)                                 // non-resident rows can never be selected
+            for (int j = threadIdx.x; j < E; j += blockDim.x) if (mask.slot_of[j] < 0) sv[j] = -INFINITY;
         __syncthreads();
         for (int j = threadIdx.x; j < E; j += blockDim.x) {
             const float v = sv[j]; int rank = 0;
@@ -230,13 +248,21 @@ __global__ void __launch_bounds__(RP_WARPS * 32) k_router_p(float* wout, int* io
                 float w = ws[k];
                 if (topk > 1) w = w / (sum + 1e-20f);
                 wout[m * topk + k] = w * route_scale;
-                iout[m * topk + k] = ids[k];
+                iout[m * topk + k] = mask.slot_of ? mask.slot_of[ids[k]] : ids[k];
+            }
+            if (mask.ring) {
+                const int e = (int)(((long)*mask.head + m) % mask.cap);
+                for (int k = 0; k < topk; ++k) mask.ring[(size_t)e * topk + k] = mask.ring_masked ? ids[k] : tid[k];
             }
             rcnt[m] = 0;
         }
         __syncthreads();                                  // sv / ids reused by the next token
     }
 }
+int d2_tab_bytes_of(int f) { return v41g::d2_tab_bytes(f); }
+size_t d2_bytes_of(int f, int rows, int K) { return v41g::d2_tensor_bytes(f, rows, K); }
+std::vector<uint32_t> d2_table_host(int f) { return v41g::d2_build_table(f); }
+__global__ void k_ring_advance(int* head, int M, int cap) { if (!threadIdx.x) *head = (int)(((long)*head + M) % cap); }
 size_t router_scratch_bytes(int M, int E) { return (size_t)2 * M * E * sizeof(float); }
 
 // S7 (lossy, opt-in): expert-budgeted verify. Row 0 keeps its experts; rows 1.. in order may bring experts of
@@ -293,7 +319,11 @@ void route_budget(float* w, int* idx, const float* scratch, int M, int E, int to
     k_route_budget<<<1, 32, 0, st>>>(w, idx, scratch, scratch + (size_t)M * E, M, E, topk, B, route_scale);
 }
 void router(float* w, int* idx, const float* x, const uint16_t* Wg, const float* bias, const float* bias_vl,
-            const uint8_t* d_img, int M, int E, int topk, float route_scale, cudaStream_t st, float* scratch) {
+            const uint8_t* d_img, int M, int E, int topk, float route_scale, cudaStream_t st, float* scratch, const RouteMask* mask) {
+    if (mask && (mask->slot_of || mask->ring) && !(scratch && rperm_map().count(Wg))) {
+        fprintf(stderr, "router: a resident mask needs the permuted-gate path (scratch, no V41_ROUTER_NOPERM)\n"); abort();
+    }
+    if (mask && mask->ring && (!mask->head || mask->cap <= 0)) { fprintf(stderr, "router: telemetry ring without head/cap\n"); abort(); }
     if (!scratch) { k_router<<<M, 512, 0, st>>>(w, idx, x, Wg, bias, bias_vl, d_img, E, topk, route_scale); return; }
     if (rperm_map().count(Wg)) {
         if (M > RCNT || E > 512 || topk > 16) { fprintf(stderr, "router: M %d E %d topk %d out of range\n", M, E, topk); abort(); }
@@ -305,8 +335,10 @@ void router(float* w, int* idx, const float* x, const uint16_t* Wg, const float*
         cudaLaunchAttribute at[1];
         at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization; at[0].val.programmaticStreamSerializationAllowed = 1;
         cfg.attrs = at; cfg.numAttrs = pdl ? 1 : 0;
+        const RouteMask rm = mask ? *mask : RouteMask{};
         cudaLaunchKernelEx(&cfg, k_router_p, w, idx, scratch, scratch + (size_t)M * E, x, Wg, bias, bias_vl, d_img, M, E, topk,
-                           route_scale, g_rcnt, tm);
+                           route_scale, g_rcnt, tm, rm);
+        if (rm.ring) k_ring_advance<<<1, 32, 0, st>>>(rm.head, M, rm.cap);
         return;
     }
     float* sc = scratch; float* sel = scratch + (size_t)M * E;
@@ -582,7 +614,8 @@ size_t moe_scratch_bytes(int M, int topk) {
     return al(P * sizeof(Unit)) + al(16) + 3 * al(P * 4) + al(P * 2 * v41::MOE_INTER * 4) + al(P * v41::MOE_INTER * 4)
          + al(P * v41::MOE_INTER) + al(P * (v41::MOE_INTER / 32) * 4) + al(P * v41::DIM * 4) + al(P * 4)
          + al((size_t)M * v41::DIM * 4) + al(P * v41::MOE_INTER * 4)            // KT rotated x (pass 0) / act (pass 1)
-         + al((size_t)M * kqt_stage_bytes(v41::DIM)) + al(P * kqt_stage_bytes(v41::MOE_INTER));   // k_kqt staged rows
+         + al((size_t)M * kqt_stage_bytes(v41::DIM)) + al(P * kqt_stage_bytes(v41::MOE_INTER))    // k_kqt staged rows
+         + al(MAX_POOLS * P * sizeof(Unit)) + al(MAX_POOLS * 4);                                  // per-pool units (item 2)
 }
 __global__ void k_pair_w(float* wp, const float* w, const int* pair_tok, const int* pair_slot, int P, int topk) {
     int p = blockIdx.x * blockDim.x + threadIdx.x; if (p < P) wp[p] = w[pair_tok[p] * topk + pair_slot[p]];
@@ -765,6 +798,136 @@ static void dispatch_pass(int pass, const ExpertTab& T, float* out, int ldo, con
         if (bits == 2) run_pass<KTDec<2>>(out, ldo, X, by_pair, units, nu, ptok, tl, N, K, max_units, mt, st);
         else run_pass<KTDec<3>>(out, ldo, X, by_pair, units, nu, ptok, tl, N, K, max_units, mt, st);
         break;
+    default: fprintf(stderr, "dispatch_pass: D2 / RUNG experts exist only inside pools\n"); abort();
+    }
+}
+
+// --------------------------------------------------------------------------- pools (D2 item 2)
+// Units arrive sorted by expert id, so a pool's units are one contiguous run: copy each pool's run to its own
+// list (order kept). One CTA; the pool bounds are host constants of the layer.
+struct PoolBounds { int n, lo[MAX_POOLS], hi[MAX_POOLS]; };
+__global__ void k_pool_split(Unit* pu, int* pn, const Unit* units, const int* units_n, PoolBounds B, int cap) {
+    __shared__ int u0[MAX_POOLS], u1[MAX_POOLS];
+    const int nu = *units_n;
+    if (threadIdx.x < B.n) {                             // first unit with e >= lo, first with e >= hi (binary search)
+        int a = 0, b = nu; const int lo = B.lo[threadIdx.x];
+        while (a < b) { const int m = (a + b) >> 1; if (units[m].e < lo) a = m + 1; else b = m; }
+        u0[threadIdx.x] = a;
+        b = nu; const int hi = B.hi[threadIdx.x];
+        while (a < b) { const int m = (a + b) >> 1; if (units[m].e < hi) a = m + 1; else b = m; }
+        u1[threadIdx.x] = a;
+        pn[threadIdx.x] = a - u0[threadIdx.x];
+    }
+    __syncthreads();
+    for (int p = 0; p < B.n; ++p)
+        for (int i = u0[p] + threadIdx.x; i < u1[p]; i += blockDim.x) pu[(size_t)p * cap + (i - u0[p])] = units[i];
+}
+
+// D2 GEMV launches. Scale mode and row tiles per (format, pass) from the S4 bench (docs/D2_KERNEL.md §4); every
+// choice is bitwise-equal to every other, so they may differ between M without breaking verify == AR.
+template <int F, int MT, int RT, int SM>
+static void launch_d2m_(float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                        const KQTab& tab, int N, int K, int max_units, const void* gtab, cudaStream_t st, int cmin, int cmax) {
+    auto kf = k_d2m<F, MT, Unit, RT, true, SM>;
+    const size_t smem = d2_smem_bytes(F, MT, K);
+    static const bool attr = cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)d2_smem_bytes(F, MT, v41::DIM)) == cudaSuccess;
+    if (!attr) { fprintf(stderr, "k_d2m F%d MT%d: smem attribute failed\n", F, MT); abort(); }
+    dim3 grid((N + D2_ROWS_PER_CTA * RT - 1) / (D2_ROWS_PER_CTA * RT), max_units);
+    kf<<<grid, 256, smem, st>>>(out, ldo, X, by_pair, units, nu, ptok, tab, N, K, (const uint4*)gtab, cmin, cmax);
+}
+template <int F, int MT>
+static void launch_d2m(int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                       const KQTab& tab, int N, int K, int max_units, const void* gtab, cudaStream_t st, int cmin = 1, int cmax = 1 << 30) {
+    constexpr int SM = F == D2_IQ1M ? 0 : 1;
+    if (MT == 1 && pass == 1 && F != D2_XXS)
+        launch_d2m_<F, MT, 2, SM>(out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st, cmin, cmax);
+    else launch_d2m_<F, MT, 1, SM>(out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st, cmin, cmax);
+}
+template <int F>
+static void run_d2_(int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                    const KQTab& tab, int N, int K, int max_units, int mt, const void* gtab, cudaStream_t st) {
+    if (mt == 1) { launch_d2m<F, 1>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st); return; }
+    if (g_kq_m <= KQ_DUAL_M) {                           // verify widths: 1-row units on the MT = 1 kernel (k_kqm's rule)
+        launch_d2m<F, 1>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st, 1, 1);
+        if (mt <= 4) launch_d2m<F, 4>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st, 2);
+        else launch_d2m<F, 8>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st, 2);
+        return;
+    }
+    if (mt <= 4) launch_d2m<F, 4>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st);
+    else launch_d2m<F, 8>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, gtab, st);
+}
+static void run_d2(int F, int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                   const KQTab& tab, int N, int K, int max_units, int mt, const void* gtab, cudaStream_t st) {
+    if (!gtab) { fprintf(stderr, "D2 pool without a table\n"); abort(); }
+    if (F == D2_XXS) run_d2_<D2_XXS>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, mt, gtab, st);
+    else if (F == D2_XS) run_d2_<D2_XS>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, mt, gtab, st);
+    else run_d2_<D2_IQ1M>(pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, mt, gtab, st);
+}
+
+// tier rungs (item 3): one launch per (pass, unit width)
+template <int QT, int F, int MT>
+static void launch_rung_(int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                         const KQTab& hi, const KQTab& lo, int R, int N, int K, int max_units, const void* gtab, cudaStream_t st,
+                         int cmin, int cmax) {
+    constexpr int SM = F == D2_IQ1M ? 0 : 1;
+    auto kf = pass == 0 ? k_d2r13<QT, F, MT, Unit, SM> : k_d2r2<QT, F, MT, Unit, SM>;
+    const size_t smem = d2r_smem_bytes(F, MT, K);
+    static const bool a0 = cudaFuncSetAttribute(k_d2r13<QT, F, MT, Unit, SM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)d2r_smem_bytes(F, MT, v41::DIM)) == cudaSuccess;
+    static const bool a1 = cudaFuncSetAttribute(k_d2r2<QT, F, MT, Unit, SM>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)d2r_smem_bytes(F, MT, v41::DIM)) == cudaSuccess;
+    if (!a0 || !a1) { fprintf(stderr, "k_d2r QT%d F%d MT%d: smem attribute failed\n", QT, F, MT); abort(); }
+    dim3 grid((N + D2_ROWS_PER_CTA - 1) / D2_ROWS_PER_CTA, max_units);
+    kf<<<grid, 256, smem, st>>>(out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, (const uint4*)gtab, cmin, cmax);
+}
+template <int QT, int F>
+static void run_rung_(int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu, const int* ptok,
+                      const KQTab& hi, const KQTab& lo, int R, int N, int K, int max_units, int mt, const void* gtab, cudaStream_t st) {
+    if (mt == 1) { launch_rung_<QT, F, 1>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 1, 1 << 30); return; }
+    if (g_kq_m <= KQ_DUAL_M) {
+        launch_rung_<QT, F, 1>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 1, 1);
+        if (mt <= 4) launch_rung_<QT, F, 4>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 2, 1 << 30);
+        else launch_rung_<QT, F, 8>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 2, 1 << 30);
+        return;
+    }
+    if (mt <= 4) launch_rung_<QT, F, 4>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 1, 1 << 30);
+    else launch_rung_<QT, F, 8>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, gtab, st, 1, 1 << 30);
+}
+static void run_rung(int QT, int F, int pass, float* out, int ldo, const XSrc& X, bool by_pair, const Unit* units, const int* nu,
+                     const int* ptok, const KQTab& hi, const KQTab& lo, int R, int N, int K, int max_units, int mt, const void* gtab,
+                     cudaStream_t st) {
+    if (!gtab || R <= 0 || R % 256 || R >= v41::MOE_INTER) { fprintf(stderr, "rung: bad table / split %d\n", R); abort(); }
+#define RUNG_(q, f) if (QT == q && F == f) { run_rung_<q, f>(pass, out, ldo, X, by_pair, units, nu, ptok, hi, lo, R, N, K, max_units, mt, gtab, st); return; }
+    RUNG_(2, D2_IQ1M) RUNG_(3, D2_XXS) RUNG_(2, D2_XXS) RUNG_(3, D2_IQ1M) RUNG_(2, D2_XS) RUNG_(3, D2_XS)
+#undef RUNG_
+    fprintf(stderr, "rung: Q%d_K | D2 %d not instantiated\n", QT, F); abort();
+}
+
+// one pool, one pass
+static void dispatch_pool(int pass, const ExpertTab& T, const ExpertPool& Pl, float* out, int ldo, const XSrc& X, bool by_pair,
+                          const Unit* units, const int* nu, const int* ptok, int N, int K, int max_units, int mt, cudaStream_t st) {
+    const ExpertFmt f = pass == 0 ? Pl.fmt13 : Pl.fmt2;
+    const int bits = pass == 0 ? Pl.bits13 : Pl.bits2;
+    const KQTab tab{T.w1, T.w3, T.w2, pass};
+    switch (f) {
+    case ExpertFmt::MXFP4_HW: case ExpertFmt::MXFP4: {
+        TabMX tm{T.w1, T.w1s, T.w3, T.w3s, T.w2, T.w2s, pass};
+        if (f == ExpertFmt::MXFP4_HW) run_pass<MXDec<true>>(out, ldo, X, by_pair, units, nu, ptok, tm, N, K, max_units, mt, st);
+        else run_pass<MXDec<false>>(out, ldo, X, by_pair, units, nu, ptok, tm, N, K, max_units, mt, st);
+        break;
+    }
+    case ExpertFmt::KQ:
+        if (!T.kq_mma || (bits != 2 && bits != 3)) { fprintf(stderr, "pool: K-quant pools need the kq_mma layout, Q2_K / Q3_K\n"); abort(); }
+        run_kqm(bits, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, mt, st);
+        break;
+    case ExpertFmt::D2:
+        run_d2(bits, pass, out, ldo, X, by_pair, units, nu, ptok, tab, N, K, max_units, mt, pass == 0 ? Pl.tab13 : Pl.tab2, st);
+        break;
+    case ExpertFmt::RUNG: {
+        const KQTab lo{T.w1b, T.w3b, T.w2b, pass};
+        run_rung(bits, pass == 0 ? Pl.lo13 : Pl.lo2, pass, out, ldo, X, by_pair, units, nu, ptok, tab, lo, pass == 0 ? Pl.r13 : Pl.r2,
+                 N, K, max_units, mt, pass == 0 ? Pl.tab13 : Pl.tab2, st);
+        break;
+    }
+    default: fprintf(stderr, "pool: format %d not supported in pools\n", (int)f); abort();
     }
 }
 
@@ -799,7 +962,45 @@ void moe_routed(float* y, const uint8_t* xq, const float* xs, const float* w, co
     float* xr13 = (float*)b; b += al((size_t)M * v41::DIM * 4);
     float* xr2 = (float*)b; b += al((size_t)P * v41::MOE_INTER * 4);
     uint8_t* xt13 = (uint8_t*)b; b += al((size_t)M * kqt_stage_bytes(v41::DIM));
-    uint8_t* xt2 = (uint8_t*)b;
+    uint8_t* xt2 = (uint8_t*)b; b += al(P * kqt_stage_bytes(v41::MOE_INTER));
+    Unit* pu = (Unit*)b; b += al(MAX_POOLS * (size_t)P * sizeof(Unit));
+    int* pn = (int*)b;
+    if (T.n_pools > MAX_POOLS) { fprintf(stderr, "moe_routed: %d pools > MAX_POOLS %d\n", T.n_pools, MAX_POOLS); abort(); }
+    if (T.n_pools > 0) {                                  // typed pools (item 2): one launch set per (pool, pass)
+        bool mx = false;
+        for (int p = 0; p < T.n_pools; ++p) mx |= T.pools[p].fmt13 == ExpertFmt::MXFP4 || T.pools[p].fmt13 == ExpertFmt::MXFP4_HW ||
+                                                  T.pools[p].fmt2 == ExpertFmt::MXFP4 || T.pools[p].fmt2 == ExpertFmt::MXFP4_HW;
+        // k_experts (MXFP4) stages <= 4 tokens; D2 and k_kqm take 8 (prefill; D2 prefill proper is item 6)
+        const int pmt = M == 1 ? 1 : (M <= KQ_DUAL_M || mx) ? UNIT_MT : 8;
+        static const bool units_serial_p = [] { const char* e = getenv("V41_UNITS_SERIAL"); return e && *e == '1'; }();
+        if (P <= UNITS_PAR_MAX && !units_serial_p) k_units_par<<<1, UNITS_PAR_MAX, 0, st>>>(units, nu, ptok, pslot, inv, idx, M, topk, pmt);
+        else if (P <= UNITS_BIG_MAX && !units_serial_p && units_big(units, nu, ptok, pslot, inv, idx, M, topk, pmt, st)) {}
+        else k_units<<<1, 1, 0, st>>>(units, nu, ptok, pslot, inv, idx, M, topk, pmt);
+        g_kq_m = M;
+        k_pair_w<<<(P + 127) / 128, 128, 0, st>>>(wp, w, ptok, pslot, P, topk);
+        PoolBounds B{}; B.n = T.n_pools;
+        for (int p = 0; p < T.n_pools; ++p) { B.lo[p] = T.pools[p].lo; B.hi[p] = T.pools[p].hi; }
+        k_pool_split<<<1, 256, 0, st>>>(pu, pn, units, nu, B, P);
+        const int upe = (M + pmt - 1) / pmt;              // units one expert can produce
+        auto grid_y = [&](const ExpertPool& Pl) { return std::max(1, std::min(P, (Pl.hi - Pl.lo) * upe)); };
+        XSrc X; X.xq = xq; X.xs = xs; X.ldx = v41::DIM;
+        for (int p = 0; p < T.n_pools; ++p)
+            dispatch_pool(0, T, T.pools[p], gu, 2 * v41::MOE_INTER, X, false, pu + (size_t)p * P, pn + p, ptok, 2 * v41::MOE_INTER,
+                          v41::DIM, grid_y(T.pools[p]), pmt, st);
+        if (swq_on()) swiglu_quant(aq, as, gu, gu + v41::MOE_INTER, wp, P, v41::MOE_INTER, v41::SWIGLU_LIMIT, 2 * v41::MOE_INTER, st);
+        else {
+            swiglu(act, gu, gu + v41::MOE_INTER, wp, P, v41::MOE_INTER, v41::SWIGLU_LIMIT, 2 * v41::MOE_INTER, st);
+            act_quant_fp8(aq, as, act, P, v41::MOE_INTER, st);
+        }
+        XSrc A; A.xq = aq; A.xs = as; A.ldx = v41::MOE_INTER;
+        for (int p = 0; p < T.n_pools; ++p)
+            dispatch_pool(1, T, T.pools[p], down, v41::DIM, A, true, pu + (size_t)p * P, pn + p, ptok, v41::DIM, v41::MOE_INTER,
+                          grid_y(T.pools[p]), pmt, st);
+        const size_t n = (size_t)M * v41::DIM;
+        if (add_ready) cudaStreamWaitEvent(st, add_ready, 0);
+        k_combine<<<(unsigned)((n + 255) / 256), 256, 0, st>>>(y, down, idx, inv, M, topk, T.heal_gain, add);
+        return;
+    }
     // k_kqm for the small units (cnt < kqt_min), k_kqt for the rest
     auto kqt_pass = [&](int pass, float* out, int ldo, const XSrc& Xp, const uint8_t* stg, bool by_pair, int N, int K) {
         const KQTab tab{T.w1, T.w3, T.w2, pass};

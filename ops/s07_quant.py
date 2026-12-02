@@ -28,6 +28,13 @@ low-bit intermediate nearly doubled KL).
            only: no ggml type carries it (s09 quantizes from the master, so the GGUF ladder is unaffected).
   overlay  (c) CPU. NVFP4 dense overlay (FP8 Linear weights -> NVFP4 RTN) in its own directory,
            adopted only through the s10 overlay gate.
+  pool     (P, domain track, docs/domain/P_POOL.md) GPU. The `thor` two-phase units with keep = ALL 384
+           experts: one teacher-routed stream over the merged domain + general corpus of
+           ops/dom/pool_corpus.py (run with V41_DOM=1 V41_DOM_PASS=pool), A192's per-layer K-quant types
+           copied verbatim (every 192-mask costs A192's bytes), gain 1.0 (masks ship unhealed), diagonal
+           fallback from the summed teacher banks (s03 + D1 passes). Output $V41_WORK/thor/POOL384 (thor-v1,
+           "pool": true); finished files move to --pool-store (Seagate) and are symlinked back. The CUDA
+           server loads it with a keep-set (pool-keepset branch); ops/dom/assemble.py cuts a 192 build from it.
 
 Inputs: $V41_WORK/s04/keepset.json (+ keepset_128.json), s06/heal_gain.json, s10/heal/decision.json,
 s06/bank/L*.npz, s03/bank/L*.npz, the source shards (sha256-pinned). Outputs under $V41_WORK/s07 and
@@ -60,6 +67,10 @@ PROTECTED = sorted({0, 1, *CFG["engram_layer_ids"], *CFG["kv_source_layers"], *C
 LADDER = ["Q2_K", "Q3_K", "Q4_K"]
 KT_LADDER = ["KT2", "KT3"]
 EXPERT = re.compile(r"^layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)$")
+POOL_NAME = "POOL384"
+POOL_DIR = OUT / "pool"                    # keepset_all.json, alloc_pool.json
+POOL_CORPUS = env.WORK / "dom" / "corpus_pool"
+POOL_PASSES = ("p1", "t2", "t3")           # D1 tier-1 passes whose teacher banks join the diagonal fallback
 
 
 def s05():
@@ -628,7 +639,7 @@ def _dequant_bf16(t: str, q, sc, in_f: int, sgn):
     return torch.from_numpy(G.dequant(t, q)).to("cuda", torch.bfloat16)
 
 
-def gptq_layer(M, blk, args, run, cache, L, keep, fp, alloc, gain, a, b: TF.Build):
+def gptq_layer(M, blk, args, run, cache, L, keep, fp, alloc, gain, a, b: TF.Build, bank: dict | None = None):
     """decide() of the two-phase unit: Hessians from the cached FFN inputs, GPTQ w1|w3, then w2 on
     the quantized w1|w3 activations; write the layer file; return the quantized arm layer. The same
     unit builds the trellis arm when the allocation names KT qtypes (block LDLQ instead of GPTQ)."""
@@ -643,7 +654,7 @@ def gptq_layer(M, blk, args, run, cache, L, keep, fp, alloc, gain, a, b: TF.Buil
     n = len(keep_t)
     t13, t2 = alloc["w13"], alloc["w2"]
     sg = kt_signs(L)
-    b3 = np.load(env.WORK / "s03" / "bank" / f"L{L}.npz")
+    b3 = bank if bank is not None else np.load(env.WORK / "s03" / "bank" / f"L{L}.npz")   # diagonal fallback stats
     g = blk.ffn.gate
 
     def routed(r):
@@ -745,8 +756,11 @@ def _fallback_hessian(H, ntok, x2_teacher, n_teacher, min_tokens):
     return H
 
 
-def _variant(trellis: bool) -> dict:
-    """the K-quant Thor A build and its pre-registered trellis sub-arm share every step but these."""
+def _variant(trellis: bool, pool: bool = False) -> dict:
+    """the K-quant Thor A build, its pre-registered trellis sub-arm and the domain pool share every step but these."""
+    if pool:
+        return {"suffix": "", "alloc": POOL_DIR / "alloc_pool.json", "replay": OUT / "pool_replay", "stream": "pool",
+                "folded": "none: gain 1.0 (domain masks ship unhealed)"}
     if trellis:
         return {"suffix": "kt", "alloc": OUT / "alloc_kt.json", "replay": OUT / "thor_kt_replay", "stream": "thorAkt",
                 "folded": "w2 before LDLQ"}
@@ -805,22 +819,265 @@ def cmd_thor(a, trellis: bool = False):
 
 def unit(a):
     from ops.lib import replay
-    V = _variant(a.trellis)
+    V = _variant(a.trellis, a.pool)
+    if a.pool:
+        _pool_env()
     run = replay.Run(V["replay"])
     if a.unit == "embed":
         return replay.unit_embed(run, a.kernels)
     keep, fp = keepset.load(Path(a.keepset))
     n_keep = len(keep["0"])
     alloc = json.load(open(V["alloc"]))["alloc"][str(a.layer)]
-    gain = heal_decision(fp)[str(a.layer)]
-    b = TF.Build(build_dir(n_keep, "A" + V["suffix"]), keepset_sha256=fp, n_routed_experts=n_keep)
+    gain = 1.0 if a.pool else heal_decision(fp)[str(a.layer)]
+    b = TF.Build(THOR / POOL_NAME if a.pool else build_dir(n_keep, "A" + V["suffix"]), keepset_sha256=fp, n_routed_experts=n_keep)
     L = a.layer
+    bank = pool_bank(L) if a.pool else None
 
     def decide(M, blk, args, run_, cache):
-        return gptq_layer(M, blk, args, run_, cache, L, keep[str(L)], fp, alloc, gain, a, b)
+        return gptq_layer(M, blk, args, run_, cache, L, keep[str(L)], fp, alloc, gain, a, b, bank=bank)
 
     replay.unit_layer_two_phase(run, L, a.kernels, a.token_chunk, V["stream"], measure=lambda *x: None, decide=decide,
                                 cache_ffn_in=True)
+
+
+# ----------------------------------------------------------------------------- (P) domain pool, all 384 experts
+def _pool_env() -> None:
+    """s03 (and so the replay) picks its corpus and Engram rows from the environment at import time."""
+    if os.environ.get("V41_DOM") != "1" or os.environ.get("V41_DOM_PASS") != "pool":
+        raise SystemExit("s07 pool: run with V41_DOM=1 V41_DOM_PASS=pool (the replay reads dom/corpus_pool and "
+                         "dom/s03_pool/engram through s03's module paths); ops/dom/run_pool.sh sets both")
+
+
+def pool_keepset() -> tuple[dict, str, Path]:
+    """the identity keep-set (every layer keeps 0..383): the pool is a thor-v1 build whose numbering IS the original ids."""
+    keep = {str(L): list(range(E)) for L in range(N_LAYERS)}
+    p = POOL_DIR / "keepset_all.json"
+    fp = keepset.fingerprint(keep)
+    if not p.exists() or keepset.load(p)[1] != fp:
+        keepset.save(p, keep, note="identity keep-set of the 384-expert domain pool (s07 pool)")
+    return keep, fp, p
+
+
+def pool_alloc(fp: str) -> dict:
+    """A192's per-layer qtypes, verbatim: s07/alloc.json must equal the finished thor/A192 manifest's alloc."""
+    src = OUT / "alloc.json"
+    a192 = json.load(open(src))
+    built = json.load(open(THOR / "A192" / "thor.json"))
+    if a192["alloc"] != built["alloc"] or a192["keepset_sha256"] != built["keepset_sha256"]:
+        raise SystemExit(f"{src} does not match thor/A192/thor.json (alloc or keep-set): refusing to copy an allocation "
+                         f"that is not the one A192 was built with")
+    n192 = built["n_routed_experts"]
+    res = {"alloc": a192["alloc"], "keepset_sha256": fp, "ladder": a192["ladder"], "protected": a192["protected"],
+           "bytes": int(sum(expert_bytes(v[p], p, E) for v in a192["alloc"].values() for p in ("w13", "w2"))),
+           "bytes_per_mask": int(sum(expert_bytes(v[p], p, n192) for v in a192["alloc"].values() for p in ("w13", "w2"))),
+           "a192_expert_bytes": built["expert_bytes"], "avg_bpw": a192["avg_bpw"],
+           "copied_from": {"path": str(src), "sha256": TF.sha256_file(src), "keepset_sha256": a192["keepset_sha256"]},
+           "rule": "A192's per-layer K-quant types copied verbatim: every 192-expert mask cut from the pool has A192's expert bytes"}
+    if res["bytes_per_mask"] != built["expert_bytes"]:
+        raise SystemExit(f"per-mask expert bytes {res['bytes_per_mask']} != A192's {built['expert_bytes']}")
+    p = POOL_DIR / "alloc_pool.json"
+    if p.exists():
+        old = json.load(open(p))
+        if {k: v for k, v in old.items() if k != "copied_from"} != {k: v for k, v in res.items() if k != "copied_from"}:
+            raise SystemExit(f"{p} exists with a different allocation; delete it (and any partial pool build) to rebuild")
+        return old
+    env.atomic_json(p, res)
+    return res
+
+
+def pool_bank(L: int) -> dict:
+    """Diagonal-Hessian fallback statistics for experts with < --min-tokens routed calibration tokens: the
+    unpruned teacher's second moments summed over the original s03 bank and every finished D1 pass bank
+    (the domain passes route to experts the general corpus rarely reaches)."""
+    srcs = [env.WORK / "s03" / "bank" / f"L{L}.npz"] + \
+        [env.WORK / "dom" / f"s03_{p}" / "bank" / f"L{L}.npz" for p in POOL_PASSES]
+    out = None
+    for f in srcs:
+        if not f.exists():
+            continue
+        z = np.load(f)
+        part = {k: z[k].astype(np.float64) for k in ("x2_in", "x2_mid", "n_tok")}
+        out = part if out is None else {k: out[k] + part[k] for k in out}
+    if out is None:
+        raise SystemExit(f"no teacher bank for layer {L}")
+    return out
+
+
+def pool_store_path(a) -> Path | None:
+    return None if a.pool_store in ("", "none") else Path(a.pool_store)
+
+
+def migrate_file(b: TF.Build, fname: str, store: Path | None) -> None:
+    """Move a FINISHED build file to the store (Seagate), verified against the manifest sha256, and leave a
+    symlink in the NVMe build dir: Build.has/verify and the CUDA loader (pread) follow it. A crash before the
+    swap leaves the NVMe file in place and the copy is redone."""
+    if store is None:
+        return
+    src = b.root / fname
+    if src.is_symlink() or not src.exists():
+        return
+    store.mkdir(parents=True, exist_ok=True)
+    dst = store / fname
+    _copy_fsync(src, dst)
+    if TF.sha256_file(dst) != b.m["files"][fname]["sha256"]:
+        dst.unlink()
+        raise SystemExit(f"pool: the copy of {fname} on {store} does not match thor.json sha256 (removed; re-run)")
+    lnk = b.root / (fname + ".lnk")
+    lnk.unlink(missing_ok=True)
+    os.symlink(dst, lnk)
+    os.replace(lnk, src)
+    env.log(f"pool: {fname} -> {dst} (verified)", STAGE)
+
+
+POOL_SRC = OUT / "pool_src"
+SHARD_STAGE_BYTES = 2 * 8 * 2**30          # the running layer's source shard + the prefetched next one
+
+
+def _pool_src_mirror() -> Path:
+    """$V41_WORK/s07/pool_src: a mirror of $V41_SRC (symlinks), in which the running layer's source shard is a
+    verified NVMe copy. The master shards now live on the Seagate (NTFS over FUSE): mmap reads measured ~20 MB/s
+    there vs ~65-75 MB/s for plain reads (2026-11-02, while D1 shared the disk), and a layer unit mmaps its
+    ~7.4 GB shard (safe_open + st_io.Reader) at least once. Layer units run with V41_SRC=<mirror>."""
+    POOL_SRC.mkdir(parents=True, exist_ok=True)
+    for e in env.SRC.iterdir():
+        d = POOL_SRC / e.name
+        if not d.exists() and not d.is_symlink():
+            os.symlink(e, d)
+    return POOL_SRC
+
+
+def _stage_shard(L: int) -> None:
+    """replace the mirror's symlink for layer L's shard by a plain-read copy, sha256-checked against the pinned tree."""
+    name = s05().shard_name(L + 3)
+    d = POOL_SRC / name
+    want = s05().tree_sha()[name]
+    if d.exists() and not d.is_symlink() and d.stat().st_size == want["size"]:
+        return
+    _copy_fsync(env.SRC / name, d.with_name(name + ".stage"))
+    if TF.sha256_file(d.with_name(name + ".stage")) != want["sha256"]:
+        d.with_name(name + ".stage").unlink()
+        raise SystemExit(f"pool: staged copy of {name} does not match the pinned sha256")
+    os.replace(d.with_name(name + ".stage"), d)
+
+
+def _unstage_shard(L: int) -> None:
+    name = s05().shard_name(L + 3)
+    d = POOL_SRC / name
+    if d.exists() and not d.is_symlink():
+        lnk = d.with_name(name + ".lnk")
+        lnk.unlink(missing_ok=True)
+        os.symlink(env.SRC / name, lnk)
+        os.replace(lnk, d)
+
+
+def cmd_pool(a):
+    from ops.lib import replay
+    _pool_env()
+    V = _variant(False, pool=True)
+    keep, fp, kp = pool_keepset()
+    alloc = pool_alloc(fp)
+    store = pool_store_path(a)
+    man = json.load(open(POOL_CORPUS / "manifest.json"))
+    if not man.get("pool"):
+        raise SystemExit(f"{POOL_CORPUS}: not a pool corpus (build it with ops/dom/pool_corpus.py build)")
+    rows = [json.loads(l)["row"] for l in open(POOL_CORPUS / "rows.jsonl")]
+    T = man["tokens_total"]
+    banks = [str(f) for f in [env.WORK / "s03" / "bank"] + [env.WORK / "dom" / f"s03_{p}" / "bank" for p in POOL_PASSES]
+             if (f / "L0.npz").exists()]
+    b = TF.Build(THOR / POOL_NAME, create=True, keepset_sha256=fp, n_routed_experts=E, arm="POOL", pool=True,
+                 source_revision=env.REVISION, heal={"gains": {str(L): 1.0 for L in range(N_LAYERS)}, "folded_into": V["folded"]},
+                 alloc=alloc["alloc"], protected=PROTECTED,
+                 calib={"corpus": str(POOL_CORPUS), "spec_hash": man["spec_hash"], "rows_hash": man["rows_hash"], "tokens": T,
+                        "composition_tokens": man["composition_tokens"], "routing": "teacher router over all 384 experts, "
+                        "stream through the already-quantized pool layers", "fallback_banks": banks,
+                        "min_tokens": a.min_tokens, "damp": a.damp})
+    if not b.m.get("complete"):
+        est = kq_build_estimate(alloc["alloc"], E)
+        layer_max = max(expert_bytes(v["w13"], "w13", E) + expert_bytes(v["w2"], "w2", E) for v in alloc["alloc"].values()) + 400 * 2**20
+        need_nvme = max(replay_peak(T) - _du(V["replay"]), 0) + 2 * layer_max + SHARD_STAGE_BYTES
+        disk_preflight("pool (replay + staged layer files)", need_nvme if store else need_nvme + est, THOR_MARGIN)
+        if store is not None:
+            if not os.path.ismount(orchestrate.SEAGATE):
+                raise SystemExit(f"pool store {store}: the Seagate is not mounted at {orchestrate.SEAGATE}")
+            have = sum(int(f["bytes"]) for n, f in b.m["files"].items() if (b.root / n).is_symlink())
+            disk_preflight("pool store", max(est - have, 0), PARK_MARGIN, path=store)
+    env.log(f"pool: {len(rows)} rows, {T:,} tokens, {alloc['bytes'] / 2**30:.2f} GiB experts "
+            f"({alloc['bytes_per_mask'] / 2**30:.2f} GiB per 192-mask), store {store or 'NVMe'}", STAGE)
+    if a.dry_run:
+        env.log("pool --dry-run: inputs and disk checked; no replay prepared, no GPU unit started", STAGE)
+        return
+    run = replay.prepare(V["replay"], rows, [{"name": V["stream"], "keep": keep}], man["spec_hash"])
+    me = Path(__file__)
+    common = ["--keepset", str(kp), "--kernels", a.kernels, "--token-chunk", str(a.token_chunk), "--pool",
+              "--gptq-batch", str(a.gptq_batch), "--damp", str(a.damp), "--min-tokens", str(a.min_tokens)]
+    if not run.led.done("_embed"):
+        orchestrate.run_unit(me, ["unit", "embed", *common], stage=STAGE, gpu=True, min_avail_gib=a.min_avail_gib)
+    import threading
+    _pool_src_mirror()
+    todo = [L for L in range(N_LAYERS) if not replay.Run(V["replay"]).led.done(f"{V['stream']}/L{L}")]
+    pre: dict[int, tuple[threading.Thread, list]] = {}
+
+    def prefetch(L: int) -> None:
+        err: list = []
+
+        def go():
+            try:
+                _stage_shard(L)
+            except BaseException as e:   # re-raised in the parent at join
+                err.append(e)
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        pre[L] = (t, err)
+
+    def staged(L: int) -> None:
+        if L in pre:
+            t, err = pre.pop(L)
+            t.join()
+            if err:
+                raise err[0]
+        _stage_shard(L)
+
+    for L in range(N_LAYERS):
+        if L in todo:
+            staged(L)
+            nxt = next((x for x in todo if x > L), None)
+            if nxt is not None and nxt not in pre:
+                prefetch(nxt)                    # copies the next shard while this layer's unit runs
+            old = os.environ.get("V41_SRC")
+            os.environ["V41_SRC"] = str(POOL_SRC)
+            try:
+                orchestrate.run_unit(me, ["unit", "layer", "--layer", str(L), *common], stage=STAGE, gpu=True,
+                                     min_avail_gib=a.min_avail_gib)
+            finally:
+                if old is None:
+                    os.environ.pop("V41_SRC", None)
+                else:
+                    os.environ["V41_SRC"] = old
+            _unstage_shard(L)
+        b = TF.Build(THOR / POOL_NAME, keepset_sha256=fp, n_routed_experts=E)   # the unit rewrote thor.json
+        migrate_file(b, TF.layer_file(L), store)
+        if a.stop_after_layer is not None and L >= a.stop_after_layer:
+            for t, _ in pre.values():
+                t.join()
+            env.log(f"pool: stopping after layer {L} (--stop-after-layer); re-run to resume", STAGE)
+            return
+    b = TF.Build(THOR / POOL_NAME, keepset_sha256=fp, n_routed_experts=E)
+    write_globals(b)
+    for f in ("globals.safetensors", "vision.safetensors", "mtp-0.safetensors", "mtp-1.safetensors", "mtp-2.safetensors"):
+        migrate_file(b, f, store)
+    for f in ("tokenizer.json", "tokenizer_config.json"):   # served next to the build, outside the manifest (as thor/A192)
+        if (env.SRC / f).exists() and not (b.root / f).exists():
+            shutil.copyfile(env.SRC / f, b.root / f)
+    finish_build(b, E)
+    for e in POOL_SRC.iterdir():                          # symlinks only by now (every staged shard was unstaged)
+        if e.is_symlink():
+            e.unlink()
+    POOL_SRC.rmdir()
+    run = replay.Run(V["replay"])
+    replay.drop_streams(run, V["stream"])
+    for p in ("h.npy", "pre_mix.npy"):
+        (run.root / "_embed" / p).unlink(missing_ok=True)
+    env.log(f"POOL384 complete: {b.m['expert_bpw']:.3f} expert bpw, {b.m['expert_bytes'] / 2**30:.2f} GiB experts", STAGE)
 
 
 # ----------------------------------------------------------------------------- Thor B, overlay
@@ -895,7 +1152,7 @@ def cmd_overlay(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["nvfp4", "plan", "thor", "thor-b", "thor-trellis", "overlay", "unit"])
+    ap.add_argument("cmd", choices=["nvfp4", "plan", "thor", "thor-b", "thor-trellis", "overlay", "unit", "pool"])
     ap.add_argument("unit", nargs="?", choices=["embed", "layer"])
     ap.add_argument("--layer", type=int)
     ap.add_argument("--keepset", default=str(env.WORK / "s04" / "keepset.json"))
@@ -913,12 +1170,17 @@ def main():
     ap.add_argument("--trellis", action="store_true", help="(unit) build the KT trellis sub-arm")
     ap.add_argument("--budget-bytes", type=int)
     ap.add_argument("--min-avail-gib", type=float, default=100.0)
+    ap.add_argument("--pool", action="store_true", help="(unit) a layer of the 384-expert domain pool")
+    ap.add_argument("--pool-store", default=str(orchestrate.SEAGATE / "v41_staging" / "thor" / POOL_NAME),
+                    help="pool: where finished pool files move (symlinked back into thor/POOL384); 'none' keeps them on NVMe")
+    ap.add_argument("--dry-run", action="store_true", help="pool: check inputs, allocation and disk, then stop")
+    ap.add_argument("--stop-after-layer", type=int, help="pool: stop after this layer (resumable; for a timed window)")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     if a.cmd == "thor-b" and a.keepset == str(env.WORK / "s04" / "keepset.json"):
         a.keepset = str(env.WORK / "s04" / "keepset_128.json")
     {"nvfp4": cmd_nvfp4, "plan": cmd_plan, "thor": cmd_thor, "thor-b": cmd_thor_b, "overlay": cmd_overlay,
-     "thor-trellis": lambda x: cmd_thor(x, trellis=True), "unit": unit}[a.cmd](a)
+     "thor-trellis": lambda x: cmd_thor(x, trellis=True), "unit": unit, "pool": cmd_pool}[a.cmd](a)
 
 
 if __name__ == "__main__":
