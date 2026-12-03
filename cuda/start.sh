@@ -10,7 +10,9 @@
 #                                                                      default ~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor
 #   ENGRAM_DIR  engram_L1.v41rows / engram_L14.v41rows on NVMe         default $CKPT/engram_rows
 #   SEQMAX      context ceiling (sizes the KV caches)                  default 32768
-#   OVERLAY     1 = serve the dense weights from $CKPT/overlay_nvfp4   default 1
+#   OVERLAY     1 = serve the dense weights from an NVFP4 overlay      default 1
+#   OVERLAY_DIR the overlay directory   default $CKPT/overlay_nvfp4_gptq if present (lever 1, GPTQ-rounded), else
+#               $CKPT/overlay_nvfp4 (RTN, the S10-evaluated overlay)
 #   SPEC        DSpark drafts per verify with the checkpoint's own drafter (0 = off)   default 3
 #   HOST PORT   listen address                                         default 127.0.0.1 8000
 #   EXTRA       further v41_server arguments, appended verbatim
@@ -48,8 +50,12 @@ if [ "$avail" -lt 112 ]; then
 fi
 
 if [ "$OVERLAY" = 1 ]; then
-    [ -d "$CKPT/overlay_nvfp4" ] || die "OVERLAY=1 but no $CKPT/overlay_nvfp4"
-    export DSV4_NVFP4_OVERLAY=$CKPT/overlay_nvfp4
+    if [ -z "${OVERLAY_DIR:-}" ]; then
+        OVERLAY_DIR=$CKPT/overlay_nvfp4
+        [ -d "$CKPT/overlay_nvfp4_gptq" ] && OVERLAY_DIR=$CKPT/overlay_nvfp4_gptq
+    fi
+    [ -d "$OVERLAY_DIR" ] || die "OVERLAY=1 but no $OVERLAY_DIR"
+    export DSV4_NVFP4_OVERLAY=$OVERLAY_DIR
 fi
 
 args=(--ckpt "$CKPT" --keepset "$CKPT/reap_keepset.json" --engram "$ENGRAM_DIR" --seqmax "$SEQMAX"
