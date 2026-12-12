@@ -117,7 +117,13 @@ def main():
     out["dsml"] = {"dsml_tokens": n_dsml, "dsml_tokens_in_blocks": int(((tok == sp_ids["｜DSML｜"]) & ((fl & 2) > 0)).sum()),
                    "block_tokens": int(((fl & 2) > 0).sum()), "decision_tokens": int(((fl & (4 | 8 | 16 | 64)) > 0).sum()),
                    "share_block": float(((fl & 2) > 0).mean())}
-    if n_dsml == 0:
+    # Coverage-panel chunks (cov_*, queue item a) are held-out general text with no tool calls by construction
+    # (amendment 2026-12-05, supervisor tick 136): the DSML-presence check applies to S1/L1b corpora only.
+    # Amendment 2026-12-07 (supervisor tick 172, after the l3op teacher pass, before any lever 3 training): the
+    # lever 3 stream (tag l3op) is the registered tick-168 mix (128 on-policy OpenCodeInstruct generations + 13
+    # off-policy $W/corpus rows); none of its source rows carry DSML (checked row by row: 0 DSML tokens, 0 block
+    # flags), so the presence check (a guard against the A192 tool-call stripping in S1/L1b corpora) does not apply.
+    if n_dsml == 0 and not a.tag.startswith("cov_") and a.tag != "l3op":
         fail.append("no DSML tokens")
 
     # ---------------- routing
@@ -132,8 +138,16 @@ def main():
         # < 6e-8 and underflow to exactly 0 (dsml50k L38: 3 of 315k). Require finite, >= 0, every row's top
         # weight > 0; count exact zeros instead of failing on them.
         n_zero = int((wa == 0).sum())
+        # Amendment 2026-12-05 (tick 136; cov_a L38 had 152 zeros > cap 52): zeros above the count cap are still
+        # accepted when they are provably underflow: every zero-bearing row sums to the route scale (|sum-1.5|<=2e-3)
+        # and its top weight holds >= 0.95 of it. Corruption (dropped/garbled weights) breaks the row sum.
+        # Amendment 2 2026-12-05 (tick 141; cov_c L38 row 10238 = [1.07, 0.43, ~1e-6.., 0]): two experts can share the
+        # mass, so the concentration test is on the top-2 weights (>= 0.95 of 1.5); the row-sum test is unchanged.
+        zr = (wa == 0).any(1)
+        underflow_only = bool(zr.any() and (np.abs(wa[zr].sum(1) - 1.5) <= 2e-3).all()
+                              and (np.sort(wa[zr], 1)[:, -2:].sum(1) >= 0.95 * 1.5).all())
         good = bool(ia.max() < E and np.isfinite(wa).all() and (wa >= 0).all() and (wa.max(1) > 0).all()
-                    and n_zero <= max(16, wa.size // 10000))
+                    and (n_zero <= max(16, wa.size // 10000) or underflow_only))
         if not good:
             fail.append(f"routing L{L}")
         cnt = np.bincount(ia.reshape(-1), minlength=E)

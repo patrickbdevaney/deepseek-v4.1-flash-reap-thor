@@ -100,7 +100,7 @@ def score_row(name: str, ckpt: str, keep: str, r: int, C: dict, out: Path) -> No
     th = threading.Thread(target=reader); th.start()
     cmd = [os.environ.get("V41_BIN", str(REPO / "cuda" / "build" / "v41_decode")), "--ckpt", ckpt, "--keepset", keep, "--engram", str(W / "engram_rows"),
            "--seqmax", "16384", "--ids", str(int(tok[0])), "--score", str(forced), "--score-out", str(fifo)]
-    e = dict(os.environ, DSV4_NVFP4_OVERLAY=str(W / "thor" / "overlay_nvfp4"), V41_SFX="0")
+    e = dict(os.environ, DSV4_NVFP4_OVERLAY=overlay_dir(), V41_SFX="0")
     if os.environ.get("V41_G3_NO_OVERLAY") == "1":         # diagnostic arm: bf16 dense weights (as the torch replay)
         e.pop("DSV4_NVFP4_OVERLAY")
     t0 = time.time()
@@ -121,10 +121,34 @@ def score_row(name: str, ckpt: str, keep: str, r: int, C: dict, out: Path) -> No
     print(f"[g3] {name} r{r}: {n} tokens in {time.time() - t0:.0f}s, mean kl32 {np.nanmean(kl[:-1]):.4f}", flush=True)
 
 
+def overlay_dir() -> str:
+    """The NVFP4 dense overlay the engine loads. Default = the shipped RTN overlay; V41_G3_OVERLAY selects another
+    (quality-lever A/B, docs/levers/LEVER1_GPTQ_OVERLAY.md)."""
+    return os.environ.get("V41_G3_OVERLAY", str(W / "thor" / "overlay_nvfp4"))
+
+
+def provenance(arm_dir: Path, ckpt: str, keep: str) -> None:
+    """Record (or check) what an arm directory was scored with, so a resumed or re-used arm can never mix overlays
+    or engine binaries (eval-orphaned-server lesson: assert identity in every result)."""
+    import hashlib
+    b = os.environ.get("V41_BIN", str(REPO / "cuda" / "build" / "v41_decode"))
+    h = hashlib.sha256(open(b, "rb").read()).hexdigest()
+    ov = None if os.environ.get("V41_G3_NO_OVERLAY") == "1" else str(Path(overlay_dir()).resolve())
+    rec = {"bin": b, "bin_sha256": h, "overlay": ov, "ckpt": str(Path(ckpt).resolve()), "keepset": str(Path(keep).resolve())}
+    p = arm_dir / "provenance.json"
+    if p.exists():
+        old = json.load(open(p))
+        if old != rec:
+            raise SystemExit(f"{arm_dir}: provenance differs from the existing arm: {old} vs {rec}")
+    else:
+        env.atomic_json(p, rec)
+
+
 def cmd_kl(name: str, ckpt: str, keep: str) -> None:
     C = metrics.corpus(CORP)
     md = (OUT or G3) / name / "metrics"
     md.mkdir(parents=True, exist_ok=True)
+    provenance(md.parent, ckpt, keep)
     only = os.environ.get("V41_G3_ROWS")                  # diagnostic: a subset of rows, e.g. "2,7"
     for r in ([int(x) for x in only.split(",")] if only else rows()):
         out = md / f"r{r:05d}.npz"

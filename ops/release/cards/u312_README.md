@@ -37,6 +37,28 @@ same speed (8K decode 25.08 vs 25.16 tok/s). It is the recommended overlay; see
 [Lever 1: GPTQ overlay](#lever-1-gptq-overlay-measured). The S10 numbers below were measured with the RTN overlay
 (`overlay_nvfp4/`), which stays in the repository unchanged.
 
+**v1.1 (2026-12-12): this build with the GPTQ overlay ("U312g") is final for v1.1.** No weight file changed. What v1.1
+adds and what it tried:
+
+- **Ships:** `overlay_nvfp4_gptq/` as the default overlay; the CUDA server multiplies sampled temperatures by 1.04
+  by default (greedy output unchanged; held-out top-32 KL −0.015, 95% CI [−0.025, −0.006], measured in a PyTorch
+  replay; `V41_TEMPQUANT=1` turns it off); the [GGUF](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-GGUF)
+  now has image input (12 of 12 on a registered check) and an optional DSpark drafter.
+- **Tried, not shipped** (each against this build, with a rule registered before its data):
+
+| candidate | result |
+|---|---|
+| GPTQ rounding for the IQ1_M experts | kl32 +0.021 [−0.141, +0.164], top-1 agreement −0.025 on 12 rows; at most −0.005 allowed. FAIL |
+| Training norm gains to stop code loops (lever 3) | Rust loops 27 → 2 of 150 and pass@1 0.160 vs 0.127 (p 0.36, not significant), but kl32 not shown to improve (+0.027 [−0.121, +0.186]). FAIL |
+| Loop detection and redraw in the server (A1) | loops 136 → 118 over the 8 gate suites; halving was required. FAIL |
+| Swapping 3 experts to protect flagged topics (lever 2b) | kl32 −0.0004 [−0.0015, +0.0005], finance worse. FAIL |
+| Batching 4 requests in the server | 1.63× throughput, but the sampled-head accuracy check failed (the same error exists at batch 1). Not shipped; the server stays single-stream |
+| Learned rounding (GSQ) for the IQ1_M experts | skipped: about 471 h for 40 layers (extrapolated), over the 96 h limit |
+
+- **Next (v1.2, not in this release):** loading the 72 pruned experts per layer from NVMe on demand. In a replay,
+  a 16-slot per-layer cache closed 0.925 (95% CI 0.897–0.960) of the kl32 gap between U312 and all 384 experts. The
+  engine fetch path is not built yet, and its speed cost is only estimated (about 31.6 MB of reads per token).
+
 Every number on this card was measured on a Jetson AGX Thor and is copied from the reports linked below.
 
 ## Model overview
@@ -119,8 +141,35 @@ reproduced the S10 U312 kl32 (0.4901) exactly. Result:
 | 8K AR decode, tok/s | 25.16 | 25.08 | floor 24.0 |
 
 Per bucket (5–9 rows each, informational only), 9 of 11 buckets favour GPTQ; the largest gain is on the general
-bucket (−0.057). Math (+0.006 [−0.001, +0.013]) and the one-row knowledge bucket are flat. The task-level suites
-(L1b, L2) were not re-run with the GPTQ overlay.
+bucket (−0.057). Math (+0.006 [−0.001, +0.013]) and the one-row knowledge bucket are flat. L1b was not re-run with
+the GPTQ overlay. L2 was re-run with it afterwards (informational; no gate was registered for that run): pooled domain
+0.475 vs 0.460 for RTN (McNemar p = 0.10, not significant), guard 0.816 vs 0.816, KernelBench L1 10/100 vs 18/100
+(p = 0.077, not significant), truncation 0.160 vs 0.163.
+
+## Knowledge coverage (measured)
+
+The goal was to check whether pruning 72 of 384 experts per layer silently removed a subject. The flag rule was
+registered before any data. The held-out panel has 135 subdomains, all scored: 67 web-topic divisions, 30
+programming languages, Verilog, VHDL and 36 natural languages, with 618 documents and 320,410 tokens. Another 25
+web-topic divisions on the target list got no documents; they are listed as missing, not scored.
+
+For each subdomain the check measures two things:
+
+- **m:** the share of the unpruned model's own top-6 routing weight that lands on the experts U312 dropped.
+- **k:** the token-mean kl32 of U312 (GPTQ overlay) against the unpruned model, with a document-bootstrap 95% CI.
+
+A subdomain is flagged when m or k is an extreme outlier (above Q3 + 3·IQR, pooled across all subdomains). **Two
+subdomains are flagged:**
+
+| subdomain | m | k [95% CI] | flag |
+|---|---:|---|---|
+| CSS | 0.382 | 0.634 [0.544, 0.718] | routing: the most mass on dropped experts (fence 0.287); fidelity not an outlier |
+| isiZulu (zul_Latn) | 0.050 | 1.185 [1.146, 1.214] | fidelity: highest kl32 (fence 0.924); dropped-expert mass is low, so pruning alone does not explain it |
+
+Median m across all scored subdomains is 0.066 and median k is 0.473. Code routes about three times more mass to
+the dropped experts than prose does (median m 0.190 over 30 programming languages, against 0.060 for web topics and 0.048 for
+natural languages). HTML (0.286) sits just under the routing fence. A byte-neutral 3-expert swap aimed at these flags (lever 2b) gave
+no gain and is not shipped; the on-demand expert work above is the next attempt. Panel texts are not redistributed.
 
 ## Speed (measured, Jetson AGX Thor, one stream, greedy)
 
@@ -130,6 +179,7 @@ bucket (−0.057). Math (+0.006 [−0.001, +0.013]) and the one-row knowledge bu
 | 200K | 23.4 tok/s | 28.0 tok/s |
 
 - Speculative output was token-identical to plain decoding in these runs.
+- Measured with the build at single stream; batching is not shipped (see v1.1 above).
 - Prefill: 324 tok/s at 8K, and 360 tok/s on the 200K prompt. Prefill is slower than REAP192-Thor's K-quant
   experts (about 556 tok/s at 8K).
 
@@ -152,8 +202,7 @@ CKPT=~/models/DeepSeek-V4.1-Flash-1017-U312-Thor ./start.sh   # GPTQ NVFP4 overl
 
 The evaluation launched `v41_server` directly with the arguments that `start.sh` passes (`--ckpt`, `--keepset`,
 `--engram`, `--spec 3`, `DSV4_NVFP4_OVERLAY` set), at `--seqmax 65536`. `start.sh` picks `overlay_nvfp4_gptq/` when
-it is present (set `OVERLAY_DIR=$CKPT/overlay_nvfp4` to reproduce S10 exactly). Until the pipeline repository's
-`start.sh` carries that change, set `OVERLAY_DIR` yourself or export `DSV4_NVFP4_OVERLAY=$CKPT/overlay_nvfp4_gptq`. `start.sh` itself was not re-run against
+it is present (set `OVERLAY_DIR=$CKPT/overlay_nvfp4` to reproduce S10 exactly). `start.sh` itself was not re-run against
 this build. The server provides an OpenAI-style `/v1/chat/completions` endpoint with streaming, tool calls and
 image input. Don't start it beside another model-loading process: on Thor's unified memory that can hard-reboot
 the board.
@@ -172,8 +221,11 @@ lists the shard hashes and the steps.
 - **Loops on long code generation.** U312 truncates more often than A192 (0.163 vs 0.116). All of the excess is in
   code-generation suites, which had 270 truncations, 155 of them repetitive-tail loops, against A192's 100 and 40
   over 882 items. That costs it KernelBench L1. Outside code generation it truncates less than A192 (132 vs 187).
-  For long code output, use a repetition stop or a lower max_tokens. A recovery adapter is planned but has not been
-  run.
+  For long code output, use a repetition stop or a lower max_tokens. Two repair attempts (norm-gain training and
+  loop detection with redraw) failed their gates and are not in v1.1.
+- **Knowledge coverage.** Two subdomains are outliers (see "Knowledge coverage"): CSS relies most on the dropped
+  experts, and isiZulu has the highest divergence from the unpruned model. The panel is small (4–7 documents per
+  subdomain, 2,049–2,685 tokens), so the check can surface outliers but cannot certify that a subject is intact.
 - **What L1 and L1b measure.** They are teacher-forced, so they measure closeness to the unpruned model, not task
   success. 73% of the L1b tool calls come from short tool episodes, not long agentic traces.
 - **How L2 was run.** Chat mode only (no thinking), one greedy sample per item, a 4,096-token cap. The loop count
@@ -181,7 +233,10 @@ lists the shard hashes and the steps.
 - **Long context.** Speed was measured to 200K. Quality was not evaluated past the held-out rows' lengths.
 - **Runtime lock-in.** Only the CUDA server above reads the `thor-v1` layout with IQ1_M/IQ2 expert pools, and it
   targets Jetson AGX Thor (sm_110a). The older standalone `deepseek-v4.1-flash-cuda-server` repository is not
-  known to load this build. There is no GGUF.
+  known to load this build. For llama.cpp (our fork), there is a
+  [GGUF version](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-GGUF); it is slower than this engine
+  (9.0 tok/s decode in `llama-bench`).
+- **No standard-benchmark claim yet.** A pre-registered comparison against the unpruned model has not run.
 - No `config.json`; the architecture lives in `thor.json`.
 
 ## License & attribution

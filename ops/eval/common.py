@@ -112,9 +112,14 @@ class IdentityError(RuntimeError):
 
 
 class Server:
-    def __init__(self, url: str, timeout: float = 1800.0):
+    def __init__(self, url: str, timeout: float = 1800.0, return_token_ids: bool = False):
+        """return_token_ids: send `"return_token_ids": true` in every chat request. Only for a v41_server that carries
+        the E2 token-id patch (~/v41-s5 branch engine-g2-raw-ids, db7558d): it then returns prompt_token_ids,
+        choices[0].token_ids and choices[0].token_ms (ATTESTATION E2). The client has no other knowledge of which
+        backend it talks to, so this is an explicit opt-in; off = request bodies byte-identical to before."""
         self.url = url.rstrip("/")
         self.timeout = timeout
+        self.return_token_ids = return_token_ids
 
     def _get(self, path: str, timeout: float = 30.0) -> dict:
         with urllib.request.urlopen(self.url + path, timeout=timeout) as r:
@@ -142,6 +147,8 @@ class Server:
         body = {"model": model or getattr(self, "model", None) or "local", "messages": messages, **gen.body()}
         if tools:
             body["tools"] = tools
+        if self.return_token_ids:
+            body["return_token_ids"] = True
         req = urllib.request.Request(self.url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t0 = time.time()

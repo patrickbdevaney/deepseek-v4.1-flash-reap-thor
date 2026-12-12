@@ -170,22 +170,26 @@ Thor-only instructions to fall back to their non-tcgen05 paths, plus a fresh ban
 that yet, so treat Spark support as plausible, not shown. The llama.cpp route (GGUF REAP-192) is the more portable one
 today.
 
-## Status (2026-11-27)
+## Status (2026-12-12): v1.1 released
 
-- **Released (Oct 2026): REAP-192.** MXFP4 master, Thor build, GGUF and the llama.cpp fork. Details below.
-- **In progress: the U312 generation** (sprint log in [`docs/SPRINT_LOG.md`](docs/SPRINT_LOG.md)).
-  - Done:
-    - S1 calibration banks;
-    - S2-lite (choose K at matched bytes);
-    - S5 build and head to head (U312 promoted);
-    - S6 recovery (closed, no gain);
-    - S7 dense precision islands (closed, speed).
-  - Running: S10 evaluation.
-  - Next:
-    - the write-up and a private Hugging Face upload;
-    - the cold tier (S8);
-    - D2 batched prefill.
-  - U312 weights stay private until the L2 results exist.
+**v1.1 = U312 with the GPTQ NVFP4 overlay** (312 of 384 experts per layer, 1.767 bpw). How it was made, what was
+tested, and what did not work: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
+
+| Artifact | State |
+|---|---|
+| [`U312-Thor`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor) | Public. Recommended Thor build, served by the CUDA engine in [`cuda/`](cuda/) (8K: 24.9 tok/s plain, 29.0 with speculation; 200K: 23.4 / 28.0) |
+| [`U312-GGUF`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-GGUF) | Public. llama.cpp fork, 9.0 tok/s decode; image input (mmproj) passed its check; DSpark drafter optional (memory margin) |
+| [`U312-eval-scores`](https://huggingface.co/datasets/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-eval-scores) | Public. Per-token and per-item S10 scores |
+| llama.cpp fork | [`deepseek-v4.1-reap-thor`](https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor): `thor/start.sh` defaults to U312 (vision on, no drafter) |
+
+- **No candidate improvement passed for v1.1:** GPTQ rounding of the IQ1_M experts, norm-gain training against code
+  loops, loop detection with redraw, a 3-expert swap, and 4-request batching all failed their pre-registered gates;
+  learned rounding (GSQ) was skipped as too slow. Numbers are in the methodology, section 7.
+- **Main known regression:** looping in long code generation (KernelBench L1 0.18 against A192's 0.32).
+- **Next (v1.2):** loading pruned experts from NVMe on demand. A replay closed 0.925 (95% CI 0.897–0.960) of the
+  quality gap between U312 and all 384 experts ([`docs/levers/C2A_RESULT.md`](docs/levers/C2A_RESULT.md)); the
+  engine fetch path is not built yet. The pre-registered standard-benchmark evaluation
+  ([`docs/eval/PROTOCOL_V2.md`](docs/eval/PROTOCOL_V2.md)) runs after v1.1.
 
 ## Released artifacts: REAP-192 (October 2026)
 

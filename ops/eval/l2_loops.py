@@ -12,6 +12,9 @@ import argparse, collections, glob, json, os
 
 RES = os.path.expanduser("~/models/v41-work/eval_results")
 ARMS = {"A192": "A192p.e2", "U312": "U312.l2", "FA206": "FA206.l2"}
+
+# Extra arms/pairs via env (tick 136): L2_ARMS="U312g=U312g.l2" L2_PAIRS="U312g:U312,U312g:A192"
+ARMS.update(dict(x.split("=", 1) for x in os.environ.get("L2_ARMS", "").split(",") if x))
 TAIL, MINREP = 3000, 5
 
 
@@ -19,6 +22,53 @@ def repetitive(text):
     t = (text or "")[-TAIL:]
     c = collections.Counter(s.strip() for s in t.splitlines() if s.strip())
     return bool(c) and c.most_common(1)[0][1] >= MINREP
+
+
+# ----------------------------------------------------------------------------- PROTOCOL_V2 §3.2 detector
+# Added 2026-12-06 for the v2 harness. New functions only: repetitive(), load() and main() above are unchanged.
+# PROTOCOL_V2 §3.2 (registered text):
+#   "The detector runs at each stage boundary and at `C_max`, on the last 8,192 generated tokens."
+#   "R1 (S10 rule, kept for continuity): one non-empty line of ≥8 characters occurs ≥5 times in the last 3,000
+#    characters."
+#   "R2: the distinct-32-gram ratio over the window is < 0.5."
+#   "Loop = R1 or R2 fires at the boundary **and** again 2,048 tokens later (persistence check)."
+# Thresholds are module constants because §3.2 lets the pilot calibration raise them ("otherwise raise the
+# thresholds"); any change is a dated amendment, never an edit-in-place during a run.
+V2_WINDOW_TOKENS = 8192
+V2_R1_TAIL_CHARS, V2_R1_MINLEN, V2_R1_MINREP = 3000, 8, 5
+V2_R2_N, V2_R2_MAX_DISTINCT = 32, 0.5
+V2_PERSIST_TOKENS = 2048
+
+
+def _proxy_tokens(text):
+    import re
+    return re.findall(r"\w+|[^\w\s]", text or "")
+
+
+def v2_loop_signals(text, token_ids=None, r1_minrep=None, r2_max_distinct=None):
+    """R1/R2 on the generated tail. `text` = everything generated so far (reasoning + content); `token_ids` = the
+    generated ids if the engine returns them. Without ids, R2 runs on a regex word/punct split of the text tail and
+    says so (`r2_basis`): that is a proxy, not the registered token basis."""
+    minrep = V2_R1_MINREP if r1_minrep is None else r1_minrep
+    thr = V2_R2_MAX_DISTINCT if r2_max_distinct is None else r2_max_distinct
+    tail = (text or "")[-V2_R1_TAIL_CHARS:]
+    c = collections.Counter(s.strip() for s in tail.splitlines() if len(s.strip()) >= V2_R1_MINLEN)
+    top = c.most_common(1)[0][1] if c else 0
+    if token_ids is not None:
+        toks, basis = list(token_ids)[-V2_WINDOW_TOKENS:], "token_ids"
+    else:
+        toks, basis = _proxy_tokens(text)[-V2_WINDOW_TOKENS:], "proxy_regex_words"
+    grams = [tuple(toks[i:i + V2_R2_N]) for i in range(len(toks) - V2_R2_N + 1)]
+    ratio = (len(set(grams)) / len(grams)) if grams else None
+    r2 = ratio is not None and ratio < thr
+    return {"r1": top >= minrep, "r1_max_line_count": top, "r2": r2,
+            "r2_distinct_ratio": None if ratio is None else round(ratio, 4), "r2_basis": basis,
+            "window_tokens": len(toks), "fired": (top >= minrep) or r2}
+
+
+def v2_is_loop(sig_boundary, sig_later):
+    """Persistence rule: the item is a Loop only if R1-or-R2 fired at the boundary AND again 2,048 tokens later."""
+    return bool(sig_boundary and sig_boundary.get("fired") and sig_later and sig_later.get("fired"))
 
 
 def load(path):

@@ -265,7 +265,8 @@ def tensor_specs(L: int, pools: list[tuple[str, list[int]]], emit_d2: bool):
     return specs, tasks, {"n_slots": lo, "pools": pj}, slots
 
 
-def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, levels: dict, log, iq2: str = "numpy") -> dict:
+def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, levels: dict, log, iq2: str = "numpy",
+                reuse: Path | None = None) -> dict:
     global _IMP, _LEVELS, _EMIT_D2
     pools = layer_pools(lay)
     specs, tasks, pj, slots = tensor_specs(L, pools, emit_d2)
@@ -308,6 +309,8 @@ def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, level
             srcs.setdefault("master", {"n": 0, "s": 0.0})["n"] += 1
         else:
             qt_tasks.append(t)
+    if reuse is not None:
+        qt_tasks = reuse_parts(L, lay, reuse, fname, qt_tasks, stride, lf, srcs, emit_d2, levels)
     _IMP = imp = Q.importance(L)
     _LEVELS, _EMIT_D2 = levels, emit_d2
     t0 = time.time()
@@ -356,6 +359,39 @@ def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, level
             "levels": {lv: len(ids) for lv, ids in pools}, "seconds": time.time() - t0}
 
 
+def reuse_parts(L, lay, reuse: Path, fname, qt_tasks, stride, lf, srcs, emit_d2, levels):
+    """Patch build (lever 2): every part of an expert whose level is the SAME in the reuse build is copied byte for
+    byte from that build's pool (no re-quantization); the rest is returned to be quantized as usual.
+    Requires the reuse build to be a complete d2 build with identical D2 levels."""
+    rm = json.load(open(reuse / "thor.json"))
+    if not emit_d2 or rm["s5"]["emit"] != "d2":
+        raise SystemExit("--reuse-from needs --emit d2 and a d2 reuse build")
+    for k in ("iq2_xxs", "iq2_xs"):
+        if [float(x) for x in rm["d2"]["levels"][k]] != [float(x) for x in levels[k]]:
+            raise SystemExit(f"reuse build D2 levels {k} differ: refusing")
+    where = {}
+    for p in rm["pools"][str(L)]["pools"]:
+        for j, e in enumerate(p["teacher"]):
+            where[int(e)] = (p, j)
+    rd = st_io.Reader(reuse / fname)
+    rest = []
+    for t in qt_tasks:
+        name, j, _L, e, proj, part = t[:6]
+        hit = where.get(int(e))
+        if hit is None or Q.level_name(hit[0]["level"]) != Q.level_name(lay[str(e)]):
+            rest.append(t)
+            continue
+        p, jo = hit
+        key = proj + (".lo" if part == "lo" else "")
+        b = np.ascontiguousarray(rd.get(p["src"][key]["t"])[jo])
+        if b.nbytes != stride[name]:
+            raise SystemExit(f"reuse {name}[{j}] <- {p['src'][key]['t']}[{jo}]: {b.nbytes} B != stride {stride[name]}")
+        lf.put(name, b, j * stride[name])
+        s = srcs.setdefault("reuse", {"n": 0, "s": 0.0})
+        s["n"] += 1
+    return rest
+
+
 # ----------------------------------------------------------------------------- write
 def cmd_write(a) -> None:
     plan = load_plan(Path(a.plan))
@@ -378,10 +414,16 @@ def cmd_write(a) -> None:
                                  "importance": "s03 x2 + S1 g2 (toolcall, multilingual x2), shrink n0=5120",
                                  "rung_split": Q.RUNG_SPLIT, "rung_neuron_order": "as stored (no permutation)"}},
             "d2": {"levels": {"iq2_xxs": list(levels["iq2_xxs"]), "iq2_xs": list(levels["iq2_xs"])}}}
+    if a.reuse_from:
+        meta["s5"]["reuse_from"] = str(a.reuse_from)
     out.mkdir(parents=True, exist_ok=True)
     if (out / "thor.json").exists() and json.load(open(out / "thor.json")).get("complete"):
         print(f"[s5] {out} already complete")
         return
+    if (out / "thor.json").exists():      # resume: per-layer `sources` is written during the run, not part of the recipe
+        old_src = json.load(open(out / "thor.json")).get("s5", {}).get("sources")
+        if old_src is not None:
+            meta["s5"]["sources"] = old_src
     b = TF.Build(out, create=True, **meta)
     log = lambda m: print(f"[s5] {time.strftime('%H:%M:%S')} {m}", flush=True)
     keepset.save(out / "keepset.json", keep, source="s5 plan " + plan["sha256"][:16])
@@ -391,7 +433,8 @@ def cmd_write(a) -> None:
         if b.has(f) and str(L) in b.m.get("pools", {}):
             log(f"L{L}: present, skipped")
             continue
-        r = write_layer(L, plan["layers"][str(L)], out, emit_d2, a.workers, levels, log, a.iq2)
+        r = write_layer(L, plan["layers"][str(L)], out, emit_d2, a.workers, levels, log, a.iq2,
+                        Path(a.reuse_from) if a.reuse_from else None)
         b = TF.Build(out)
         for n in [n for n, t in b.m["tensors"].items() if t["file"] == f]:
             del b.m["tensors"][n]
@@ -418,7 +461,10 @@ def cmd_write(a) -> None:
             if f not in am["files"]:
                 continue
             if not (out / f).exists():
-                os.link(A192 / f, out / f)
+                try:
+                    os.link(A192 / f, out / f)
+                except OSError:                    # other filesystem (patch build on the Seagate): symlink
+                    os.symlink(A192 / f, out / f)
             for n, t in am["tensors"].items():
                 if t["file"] == f:
                     b.m["tensors"][n] = dict(t)
@@ -762,6 +808,7 @@ def main() -> None:
     p = sp.add_parser("write"); p.add_argument("--plan", required=True); p.add_argument("--out", required=True)
     p.add_argument("--emit", choices=("d2", "ggml"), default="d2"); p.add_argument("--layers", type=int, nargs="*")
     p.add_argument("--workers", type=int, default=4); p.add_argument("--no-globals", action="store_true")
+    p.add_argument("--reuse-from", help="patch build: copy unchanged-level expert parts from this complete d2 build")
     p.add_argument("--iq2", choices=("numpy", "cpu", "cuda"), default="numpy", help="IQ2 search backend (S2-lite uses cuda; the K288 build must match it)")
     p = sp.add_parser("check"); p.add_argument("--build", required=True); p.add_argument("--keepset")
     p.add_argument("--sample", type=int, default=1)

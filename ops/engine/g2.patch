@@ -1,0 +1,66 @@
+diff --git a/cuda/server/server.cpp b/cuda/server/server.cpp
+index 39c851f..b5fdaab 100644
+--- a/cuda/server/server.cpp
++++ b/cuda/server/server.cpp
+@@ -11,7 +11,7 @@
+ //   GET  /metrics               cumulative counters, Prometheus text format
+ //   GET  /v1/models
+ //   POST /v1/chat/completions   streaming and non-streaming; tools; thinking blocks
+-//   POST /v1/completions        raw prompt in, text out
++//   POST /v1/completions        raw prompt (text, or token ids used verbatim) in, text out
+ //   POST /v1/messages           Anthropic Messages API (Claude Code via ANTHROPIC_BASE_URL); same prompt path
+ //   POST /v1/messages/count_tokens
+ //
+@@ -631,7 +631,29 @@ int main(int argc, char** argv) {
+         // same treatment, and the budget-extension runs (tools/eval_extend.py) drive their whole
+         // ~20-hour workload through it.
+         try {
+-        std::string prompt = body.value("prompt", "");
++        // G2 (raw-token continuation, docs/eval/PROTOCOL_V2.md §3.1): "prompt" may be an array of token ids,
++        // used VERBATIM -- no BOS is added, no text round trip (text is not id-exact). A staged eval resumes an
++        // item by sending prompt ids + the partial completion ids. A string prompt keeps the old behaviour.
++        const bool raw_ids = body.contains("prompt") && body["prompt"].is_array();
++        std::vector<int> ids;
++        if (raw_ids) {
++            for (auto& x : body["prompt"]) {
++                if (!x.is_number_integer() || x.get<long long>() < 0 || x.get<long long>() >= 129280) {   // V41 VOCAB
++                    ++m_errors; res.status = 400;
++                    res.set_content(json{{"error", {{"message", "prompt ids must be integers in [0, 129280)"},
++                                                    {"type", "invalid_request_error"}}}}.dump(), "application/json");
++                    return;
++                }
++                ids.push_back((int)x.get<long long>());
++            }
++            if (ids.empty()) {
++                ++m_errors; res.status = 400;
++                res.set_content(json{{"error", {{"message", "empty prompt id array"}, {"type", "invalid_request_error"}}}}.dump(),
++                                "application/json");
++                return;
++            }
++        }
++        std::string prompt = raw_ids ? std::string() : body.value("prompt", "");
+         dsv4srv::GenParams gp;
+         gp.temperature = body.contains("temperature") && body["temperature"].is_number()
+                        ? (float)body["temperature"].get<double>() : 1.0f;
+@@ -644,8 +666,19 @@ int main(int argc, char** argv) {
+             else if (body["stop"].is_array()) for (auto& x : body["stop"]) if (x.is_string()) stops.push_back(x.get<std::string>());
+         }
+         // A raw completion is a raw completion: BOS, then the prompt, no chat template at all.
+-        std::vector<int> ids = g_tok.encode(prompt);
+-        ids.insert(ids.begin(), g_tok.bos_id);
++        if (!raw_ids) {
++            ids = g_tok.encode(prompt);
++            ids.insert(ids.begin(), g_tok.bos_id);
++        }
++        if ((int)ids.size() + gp.max_tokens + 8 > g_eng->seqmax()) {
++            ++m_errors; res.status = 400;
++            char m[256];
++            snprintf(m, sizeof m, "prompt (%zu tokens) + max_tokens (%d) exceeds context %d",
++                     ids.size(), gp.max_tokens, g_eng->seqmax());
++            res.set_content(json{{"error", {{"message", m}, {"type", "context_length_exceeded"}}}}.dump(),
++                            "application/json");
++            return;
++        }
+ 
+         std::lock_guard<std::mutex> lk(g_lock);
+         ++m_requests;

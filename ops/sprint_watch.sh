@@ -22,7 +22,7 @@ while :; do
   if [ -z "$g" ] && [ "$w" -gt 0 ]; then [ $idle0 = 0 ] && idle0=$now
     [ $((now-idle0)) -ge 600 ] && [ $idle_said = 0 ] && { say "STALL lane idle 10 min with $w gpuq process(es)"; idle_said=1; }
   else idle0=0; idle_said=0; fi
-  last=$(find ops/logs/fa ops/logs/s1 ops/logs/s2lite.log ops/logs/s5_write.log ops/logs/s5_g3.log $HOME/v41-s5/work-s5 -name '*.log' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)
+  last=$(find $(ls -d ops/logs/*.log | grep -vE '/(alerts|sd_health)[.]log$') ops/logs/fa ops/logs/s1 ops/logs/s2lite.log ops/logs/s5_write.log ops/logs/s5_g3.log $HOME/v41-s5/work-s5 -name '*.log' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)
   if [ -n "$g" ] && [ -n "$last" ] && [ $((now-last)) -ge 2700 ]; then [ $quiet_said = 0 ] && say "QUIET GPU busy but no log written for 45 min"; quiet_said=1; else quiet_said=0; fi
   sleep 30
 done

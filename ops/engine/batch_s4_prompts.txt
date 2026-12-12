@@ -1,0 +1,4 @@
+Explain to a curious teenager why the sky looks blue during the day but red at sunset.
+Write a Python function that merges overlapping intervals in a list of [start, end] pairs, with a short docstring and two test cases.
+Solve for x: 3x^2 - 12x + 9 = 0. Show the steps.
+You have tools search(query) and fetch(url). Plan, step by step, how you would find the current population of the three largest cities in Kenya, and write the first tool call as JSON.

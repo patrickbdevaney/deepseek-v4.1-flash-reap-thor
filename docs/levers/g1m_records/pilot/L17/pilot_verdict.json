@@ -1,0 +1,32 @@
+{
+ "layer": 17,
+ "P1": {
+  "out_ratio": 0.8225529250226085,
+  "layer_ratio": 0.8557525377566751,
+  "pass": true
+ },
+ "P2": {
+  "kl32_diff": -0.04705358385316745,
+  "top1_diff": 0.0025651988029072254,
+  "n_tokens": 14034,
+  "per_row_kl32_diff": {
+   "('dsml50k', 0)": -0.039893331103148105,
+   "('full_a', 10)": -0.054965625552491355
+  },
+  "reported_ci": {
+   "mean": -0.047053583853167436,
+   "lo": -0.05496562555249132,
+   "hi": -0.03989333110314811,
+   "n_tokens": 14034,
+   "n_clusters": 2
+  },
+  "pass": true
+ },
+ "verdict": "PASS",
+ "full_run_estimate_h": {
+  "per_layer_s": 2027.3670401713428,
+  "x40_h": 22.526300446348255,
+  "basis": "measured replay s/layer + dump unit + dump load + quantize (minus held-out eval) + layer write"
+ },
+ "ts": "2026-12-10T07:22:10-0500"
+}

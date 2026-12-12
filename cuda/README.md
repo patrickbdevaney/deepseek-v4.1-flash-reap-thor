@@ -1,16 +1,46 @@
-# DeepSeek-V4.1-Flash CUDA server for Jetson AGX Thor
+# DeepSeek-V4.1-Flash CUDA engine for Jetson AGX Thor
 
-This is a pure-CUDA inference engine and OpenAI-compatible server for [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), pruned with REAP to 192 of 384 routed experts per layer. It runs on one NVIDIA Jetson AGX Thor (sm_110a, 128 GB unified memory): one binary, no Python on the request path. The two 101 GB Engram tables are read from NVMe for every token.
+This is a pure-CUDA inference engine and OpenAI- and Anthropic-compatible server for
+[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) with its routed experts pruned
+and quantized to fit one NVIDIA Jetson AGX Thor (sm_110a, 128 GB unified memory). It is one binary with no Python on
+the request path. The two Engram tables (about 101 GB each) are read from NVMe for every token.
 
 | | |
 |---|---|
-| Weights | [`patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor): the `thor-v1` build, 2.83 bpw K-quant experts + NVFP4 dense overlay |
-| Pipeline (pruning, quantization, gates, evaluation) | [`patrickbdevaney/deepseek-v4.1-flash-reap-thor`](https://github.com/patrickbdevaney/deepseek-v4.1-flash-reap-thor) |
-| llama.cpp alternative (GGUF, vision, DSpark) | branch [`deepseek-v4.1-reap-thor`](https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor) of [`patrickbdevaney/llama.cpp`](https://github.com/patrickbdevaney/llama.cpp) + [`…-REAP192-GGUF`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-GGUF) |
+| Current weights (v1.1) | [`patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor): 312 of 384 experts per layer at 1.767 bpw (IQ1_M / MXFP4 / IQ2 / Q3_K pools) + GPTQ NVFP4 dense overlay |
+| Older weights | [`patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor): the `thor-v1` REAP-192 build, 2.83 bpw K-quant experts |
+| Pipeline (pruning, quantization, gates, evaluation) | this repository, [`patrickbdevaney/deepseek-v4.1-flash-reap-thor`](https://github.com/patrickbdevaney/deepseek-v4.1-flash-reap-thor); how U312 was made: [`docs/METHODOLOGY.md`](../docs/METHODOLOGY.md) |
+| llama.cpp alternative (GGUF, vision, optional DSpark) | branch [`deepseek-v4.1-reap-thor`](https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor) of [`patrickbdevaney/llama.cpp`](https://github.com/patrickbdevaney/llama.cpp) + [`…-U312-GGUF`](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-GGUF) |
 
-## Headline numbers
+## Hardware
 
-Measured 2026-10-30 on a Jetson AGX Thor (CUDA 13.0, Linux 6.8.12-tegra). The server was launched with `./start.sh` at its defaults and queried over `/v1/chat/completions`, with greedy sampling and one stream.
+- **Jetson AGX Thor** (sm_110a, 128 GB LPDDR5X unified memory), CUDA 13.0, JetPack Linux 6.8.12-tegra. This is the
+  only hardware it has been built and run on. The kernels target sm_110a; some paths (tcgen05) do not exist on
+  sm_120/121.
+- **A local NVMe drive** for the two Engram row files (202,758,040,592 bytes together). The start script refuses
+  removable media.
+- About 108 GiB of free memory at load time. Do not run a second model-loading process beside it: on Thor's
+  unified memory that can hard-reboot the board.
+
+## U312 v1.1: measured speed
+
+Jetson AGX Thor, one stream, greedy, U312 with the GPTQ overlay (`v41_server`/`v41_decode`, 2026-12):
+
+| context | plain decode | DSpark speculation, K=3 | prefill |
+|---|---:|---:|---:|
+| 8K | 24.9 tok/s | 29.0 tok/s | 324 tok/s |
+| 200K | 23.4 tok/s | 28.0 tok/s | 360 tok/s |
+
+- Speculative output was token-identical to plain decoding in these runs.
+- U312's IQ1_M experts prefill more slowly than REAP-192's K-quant experts (about 556 tok/s at 8K).
+- Quality of the U312 build (teacher KL, tool calls, 21 task suites, the code-looping regression) is on the
+  [U312-Thor model card](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor).
+- Batching four requests reached 1.63× throughput (41.8 against 25.6 tok/s) but failed its sampled-head accuracy
+  check, so the server stays single-stream (see [Limits](#limits)).
+
+## REAP-192 measurements (2026-10-30) and engine features
+
+The numbers in this section were measured 2026-10-30 with the older REAP-192 `thor-v1` build on a Jetson AGX Thor (CUDA 13.0, Linux 6.8.12-tegra); the features apply to both builds. The server was launched with `./start.sh` at its defaults and queried over `/v1/chat/completions`, with greedy sampling and one stream.
 
 | | this server (`v41_server`) | llama.cpp fork, GGUF L3 (same box, same prompts) |
 |---|---:|---:|
@@ -30,30 +60,35 @@ Measured 2026-10-30 on a Jetson AGX Thor (CUDA 13.0, Linux 6.8.12-tegra). The se
 - **Session cache** (C1, on by default). At the end of every text request the engine keeps a 2 GiB-budget snapshot of the attention state (KV-source caches, compressor state, the last 512 window positions, drafter rings). A later request that extends an earlier session restores it even after another session ran in between: a 3.5K-token follow-up prefills in 165 ms instead of 7.65 s, with identical ids. `V41_C1_DIR=dir` adds an NVMe tier for snapshots evicted from RAM (`V41_C1_DISK_GB`, default 64), which also survives a restart: the same follow-up restored from disk prefills in 160 ms, in-process or after restarting the engine.
 - **Greedy output** is deterministic run to run. It is also identical between the 64- and 1024-row prefill chunks (all six bench prompts were checked on 2026-10-30).
 
-## Quick start
+## Quick start (U312 v1.1)
 
 ```bash
-# 1. weights (~110 GiB) and the tokenizer
-hf download patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor --local-dir ~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor
+# 1. weights (about 115 GiB with both overlays) and the tokenizer
+hf download patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor --local-dir ~/models/DeepSeek-V4.1-Flash-1017-U312-Thor
 
 # 2. Engram row files (two ~101 GB files, local NVMe only; shared with the llama.cpp build)
-#    built once from base-model shards 47/48 with ops/s09_engram_rowfile.py in the pipeline repo:
-#    https://github.com/patrickbdevaney/deepseek-v4.1-flash-reap-thor/blob/main/llamacpp/ENGRAM_ROWFILE.md
-#    put them (or a symlink) at ~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor/engram_rows, or set ENGRAM_DIR
+#    built once from base-model shards 47/48 with ops/s09_engram_rowfile.py in this repository
+#    (format: llamacpp/ENGRAM_ROWFILE.md). Put them (or a symlink) at $CKPT/engram_rows, or set ENGRAM_DIR
 
 # 3. build (CUDA 13, sm_110a, liburing) and run
 scripts/build_v41.sh v41_server
-./start.sh                                   # http://127.0.0.1:8000, 32K context, NVFP4 overlay on
+CKPT=~/models/DeepSeek-V4.1-Flash-1017-U312-Thor ./start.sh   # http://127.0.0.1:8000, 32K, GPTQ overlay, DSpark K=3
 ```
 
-`start.sh` checks the shards, tokenizer, keep-set and row files. It refuses row files on removable media. It also refuses to start beside another model-loading process, because on Thor's unified memory two such processes can hard-reboot the box. If less than about 108 GiB is free, it drops the page cache before loading. Loading takes about 70 s.
+`start.sh` picks `overlay_nvfp4_gptq/` when it is present. The U312 evaluation launched `v41_server` directly with
+the arguments `start.sh` passes; `start.sh` itself was not re-run against U312. Without `CKPT`, `start.sh` looks for
+the older REAP-192 download.
+
+`start.sh` checks the shards, tokenizer, keep-set and row files. It refuses row files on removable media. It also refuses to start beside another model-loading process, because on Thor's unified memory two such processes can hard-reboot the box. If less than about 108 GiB is free, it drops the page cache before loading. Loading takes about 70 s (measured on REAP-192).
 
 | variable | default | |
 |---|---|---|
-| `CKPT` | `~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor` | the HF download |
+| `CKPT` | `~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor` | the HF download; set it to the U312 directory |
 | `ENGRAM_DIR` | `$CKPT/engram_rows` | `engram_L1.v41rows`, `engram_L14.v41rows` |
 | `SEQMAX` | `32768` | context ceiling. It sizes the KV caches, which are small: a 1M-token state is 1.66 GiB |
-| `OVERLAY` | `1` | serve the dense weights from `$CKPT/overlay_nvfp4` (`DSV4_NVFP4_OVERLAY`). `0` uses FP8/bf16 and is slower |
+| `OVERLAY` | `1` | serve the dense weights from an NVFP4 overlay (`DSV4_NVFP4_OVERLAY`). `0` uses FP8/bf16 and is slower |
+| `OVERLAY_DIR` | `$CKPT/overlay_nvfp4_gptq` if present, else `$CKPT/overlay_nvfp4` | |
+| `SPEC` | `3` | DSpark drafts per verify with the checkpoint's own drafter; `0` = plain decoding |
 | `HOST`, `PORT` | `127.0.0.1`, `8000` | |
 | `EXTRA` | | further `v41_server` flags, e.g. `--no-graph` |
 
@@ -121,7 +156,7 @@ Start the server with a context large enough for an agent session, for example `
 | CSA2 attention | KV sources {2,8,14,20}, index sources {2,8,…,36}, and reuse layers that read the source's caches. Layer 20 picks 2048 candidate blocks × 8 past 16,384 rows. The KV is packed FP4 (e2m1 + E4M3/E8M0 scales), which is exact to the reference. |
 | encoder/decoder prefill | Decoder layers skip rows below `prompt_end − dec_span(L)`, which is exact. Prefix reuse respects the resulting floor. |
 | router | sqrtsoftplus; the bias selects but does not weight; `bias_vl`; ×1.5; expert count read from the checkpoint |
-| routed experts | thor-v1 Q2_K / Q3_K (bit-exact ggml decode). Decode is a GEMV with one warp per row, reusing x across an expert pair. Prefill uses grouped tensor-core GEMMs (`kernels/v41/v41_kqt.cuh`, `kernels/v41/v41_tc5.cu`). |
+| routed experts | U312: per-layer pools of IQ1_M, MXFP4, IQ2_XXS/IQ2_XS and Q3_K (IQ2 grids re-fitted to exact E4M3 values; see the pipeline repo's `docs/D2_KERNEL.md`). REAP-192: thor-v1 Q2_K / Q3_K (bit-exact ggml decode). Decode is a GEMV with one warp per row, reusing x across an expert pair. Prefill uses grouped tensor-core GEMMs (`kernels/v41/v41_kqt.cuh`, `kernels/v41/v41_tc5.cu`). |
 | dense path | The NVFP4 overlay is served on FP8 tensor cores for M > 1 and a streaming GEMV for M = 1. The FP8 and bf16 remainder is read once per token. A two-stage greedy head runs an NVFP4 shortlist, then an exact bf16 rescore. |
 | tcgen05 prefill | sm_110a UMMA/tcgen05 GEMMs for the large prefill shapes ([`docs/zenith/P8_TCGEN05.md`](https://github.com/patrickbdevaney/deepseek-v4.1-flash-reap-thor/blob/main/docs/zenith/P8_TCGEN05.md) in the pipeline repo) |
 | DSML | `include/encoding_dsv41.h`: a line-for-line port of V4.1 `encoding/encoding.py` |
@@ -139,7 +174,8 @@ Start the server with a context large enough for an agent session, for example `
 ## Limits
 
 - **Images and the session cache.** Requests with images are not snapshotted by C1 (snapshots are keyed by token ids); they still reuse the resident prefix, and re-sent images hit the encoder cache.
-- **One stream.** One request at a time, by design: a bandwidth-bound decode at batch 1 has nothing to gain from batching on this box.
+- **One stream.** One request at a time. A 4-slot batched scheduler was built and measured (1.63× throughput, identical tokens across rows), but its registered sampled-head check failed (total variation up to 2.8×10⁻⁸ against a 2×10⁻⁹ limit; the same counters appear at batch 1), so it is not shipped.
+- **Next (v1.2):** fetching U312's 72 pruned experts per layer from NVMe on demand. A replay closed 0.925 of the quality gap to all 384 experts; the fetch path is not in this engine yet.
 - **Thor only.** The kernels target sm_110a. Some paths, tcgen05 for example, do not exist on sm_120/121.
 
 ## Build

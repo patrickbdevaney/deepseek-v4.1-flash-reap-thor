@@ -242,11 +242,11 @@ def install_arm_moe(M) -> None:
     M.MoE.forward = forward
 
 
-def build_layer(M, L: int, max_len: int):
+def build_layer(M, L: int, max_len: int, skip_routed: bool = False):
     from . import shards
     args = env.model_args(M, max_batch_size=1, max_seq_len=max_len)
     idx = shards.ShardIndex()
-    blk = shards.build_block(M, args, L, idx, "cuda", with_engram=True)
+    blk = shards.build_block(M, args, L, idx, "cuda", with_engram=True, skip_routed=skip_routed)
     idx.close()
     return blk, args
 
@@ -547,13 +547,14 @@ def arm_layer_for(M, args, run: Run, arm: dict, L: int, observer=None):
 
 
 def unit_layer(run: Run, L: int, kernels: str, token_chunk: int, arms: list[str] | None = None,
-               observer_factory=None) -> None:
-    """Single-phase layer unit: every selected arm, every row, through layer L."""
+               observer_factory=None, skip_routed: bool = False) -> None:
+    """Single-phase layer unit: every selected arm, every row, through layer L.
+    skip_routed=True: the source routed experts are not read (every selected arm must supply its own)."""
     import torch
     env.assert_no_gpu_server("replay")
     M = load_reference(kernels, token_chunk)
     install_fq_linear(M)
-    blk, args = build_layer(M, L, run.C.max_len)
+    blk, args = build_layer(M, L, run.C.max_len, skip_routed)
     torch.set_default_device("cuda")
     for arm in run.arms:
         name = arm["name"]
@@ -563,6 +564,8 @@ def unit_layer(run: Run, L: int, kernels: str, token_chunk: int, arms: list[str]
             raise SystemExit(f"{name}: layer {L - 1} not finished")
         obs = observer_factory(name, L) if observer_factory else None
         al = arm_layer_for(M, args, run, arm, L, obs)
+        if skip_routed and (al.experts is None or al.keep_ids is None or not set(al.keep_ids) <= set(al.experts)):
+            raise SystemExit(f"{name} L{L}: skip_routed needs an arm expert table covering its keep-set")
         configure(blk, al)
         ov = Overlay(blk, Path(arm["overlay"]), L) if arm.get("overlay") else None
         reconcile(run, name, L)

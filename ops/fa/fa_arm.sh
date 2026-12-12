@@ -12,7 +12,7 @@ tag=$1 ckpt=$2 keep=$3 seqmax=$4 ids=$5 n=$6 rep=$7 envs=${8:-} extra=${9:-}
 BIN=${V41_BIN:-cuda/build/v41_decode}   # G3 of a D2 build: the s5-build engine (main lacks the D2 pool loader)
 K="--ckpt $ckpt --keepset $keep --engram $W/engram_rows"
 echo "[fa-arm] $tag start $(date -Is) ckpt $ckpt seqmax $seqmax ids $ids n $n rep $rep env [$envs] extra [$extra] bin md5 $(md5sum $BIN | cut -c1-12) MemAvailable $(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo) GiB" | tee $O/$tag.log
-env DSV4_NVFP4_OVERLAY=$W/thor/overlay_nvfp4 $envs timeout 4h $BIN $K --seqmax $seqmax --ids-file $ids \
+env DSV4_NVFP4_OVERLAY=$W/thor/overlay_nvfp4 $envs timeout ${FA_TIMEOUT:-4h} $BIN $K --seqmax $seqmax --ids-file $ids \
     --n $n --repeat $rep $extra --json $O/$tag.json >> $O/$tag.log 2>&1 &
 pid=$!
 : > $O/$tag.mem

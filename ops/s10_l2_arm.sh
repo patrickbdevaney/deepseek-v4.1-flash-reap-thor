@@ -26,7 +26,7 @@ print(" ".join(bad))' "$REF/$1.jsonl" "$W/eval_results/$NAME.l2/$1.jsonl"; }
 cd $R
 [ "$(python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["seqmax"])' $REF/guard.ifeval.jsonl)" = $SEQMAX ] \
   || { log "STOP $NAME A192p.e2 seqmax is not $SEQMAX"; exit 1; }
-export DSV4_NVFP4_OVERLAY=$W/thor/overlay_nvfp4 V41_SRC=$W/fa/src_mirror
+export DSV4_NVFP4_OVERLAY=${V41_L2_OVERLAY:-$W/thor/overlay_nvfp4} V41_SRC=$W/fa/src_mirror
 setsid "$BIN" --ckpt "$CKPT" --keepset "$KEEP" --engram $W/engram_rows --seqmax $SEQMAX --host 127.0.0.1 --port $PORT \
   --model "$MID" --spec 3 > $R/ops/logs/s10_l2_server_$NAME.log 2>&1 < /dev/null &
 SPID=$!

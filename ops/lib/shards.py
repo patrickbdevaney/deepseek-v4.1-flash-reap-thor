@@ -92,8 +92,22 @@ class RowSource(torch.nn.Module):
         return v.flatten(-2).to(torch.bfloat16)
 
 
-def build_block(M, args, layer: int, idx: ShardIndex, device: str, *, with_engram: bool = True):
-    """Construct reference Block `layer` on `device` with its weights loaded (strict)."""
+ROUTED = ".ffn.experts."   # routed experts only (shared experts are `.ffn.shared_experts.`)
+
+
+class _NoExpert(torch.nn.Module):
+    """Placeholder for a routed expert whose source weights were not loaded (skip_routed)."""
+
+    def forward(self, *a, **k):
+        raise RuntimeError("routed expert not loaded (build_block skip_routed=True): the arm must supply its experts")
+
+
+def build_block(M, args, layer: int, idx: ShardIndex, device: str, *, with_engram: bool = True,
+                skip_routed: bool = False):
+    """Construct reference Block `layer` on `device` with its weights loaded (strict).
+    skip_routed=True (lever 3, 2026-12-06): do not read the routed-expert tensors (6.72 GiB/layer, mostly on the
+    Seagate) and replace the routed Expert modules with placeholders that raise if called. Only for arms whose
+    experts come from elsewhere (replay ArmLayer.experts covers every routable id). Default False = unchanged."""
     layout = M.EngramLayout.from_args(args) if with_engram else None
     torch.set_default_dtype(torch.bfloat16)
     # precompute_freqs_cis is lru_cached in model.py: without this a CPU block built after a CUDA one
@@ -108,7 +122,15 @@ def build_block(M, args, layer: int, idx: ShardIndex, device: str, *, with_engra
     else:
         with torch.device(device):
             blk = M.Block(layer, args, None)
-    sd = idx.state_dict(f"layers.{layer}.", exclude=(".engram.embed.",))
+    if skip_routed:
+        ex = blk.ffn.experts
+        for i in range(len(ex)):
+            if ex[i] is not None:
+                ex[i] = _NoExpert()
+        if device == "cuda":
+            torch.cuda.empty_cache()
+    excl = (".engram.embed.",) + ((ROUTED,) if skip_routed else ())
+    sd = idx.state_dict(f"layers.{layer}.", exclude=excl)
     missing, unexpected = blk.load_state_dict(sd, strict=False)
     missing = [m for m in missing if not m.startswith("engram.embed.")]
     if missing or unexpected:

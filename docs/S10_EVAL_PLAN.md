@@ -17,6 +17,10 @@ Registered 2026-11-27, before any L1b or L2 data. L1 is in `ops/s5/s10_l1.py`, r
   - Every suite card pins `max_tokens`, `thinking_mode` and `reasoning_effort`, with T 0, top_p 1 and seed 0.
   - So U312 and FA206 pair item by item with the existing A192 results.
   - `run.py compare` refuses a GenConfig mismatch.
+  - **Amendment 2026-11-29 01:15 (implementation fix, before any L2 comparison; SPRINT_LOG):** the premise above was
+    wrong. A192p.e2 overrode the cards (`--n <N>`, `--gen-override {"thinking_mode":"chat","max_tokens":4096}`, 2048/1024
+    for toolcall_parse/toolfmt) at seqmax 65536, and holds 2,572 prompts, not ~900. Both arms now replay each suite's
+    A192p.e2 argv exactly at seqmax 65536. The rule itself is unchanged.
 - **Serving.**
   - Use `v41_server`, built from the **s5-build** branch, because main's engine lacks the D2 pool loader.
   - U312 runs with the full NVFP4 overlay.

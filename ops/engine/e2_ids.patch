@@ -1,0 +1,197 @@
+From db7558d47d4904070d8cdd88253a84b0352aae4f Mon Sep 17 00:00:00 2001
+From: Patrick Devaney
+Date: Sun, 6 Dec 2026 20:41:16 -0500
+Subject: [PATCH] server: opt-in return_token_ids (prompt/generated ids +
+ per-token ms) for E2 attestation
+
+Request field "return_token_ids": true (vLLM's name) on /v1/completions and
+/v1/chat/completions adds:
+  non-streaming: top-level prompt_token_ids, choices[0].token_ids (generated,
+    EOS included last), choices[0].token_ms (wall ms per committed token,
+    measured in the engine's on_token callback; token_ms[0] includes prefill)
+  streaming chat: choices[0].token_ids delta on every content/finish chunk,
+    and prompt_token_ids + token_ms on the final usage chunk
+finish_reason unchanged. Without the flag every response is byte-identical
+(the streaming path still goes through dsv4api::sse_chunk). The existing
+return_ids/prompt_ids/completion_ids (s11 traces, G2 client) is untouched.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: headless supervisor (v41-supervisor.timer)
+---
+ cuda/server/server.cpp | 73 ++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 67 insertions(+), 6 deletions(-)
+
+diff --git a/cuda/server/server.cpp b/cuda/server/server.cpp
+index b5fdaab..e7c4bad 100644
+--- a/cuda/server/server.cpp
++++ b/cuda/server/server.cpp
+@@ -154,6 +154,9 @@ struct RunResult {
+     std::vector<int> ids;            // the generated token ids (s11 traces: exact self-model greedy tokens)
+     std::string stop_hit;            // the stop string that cut `raw` ("" = none); Anthropic stop_sequence
+     bool eos = false;                // the turn ended on EOS (not max_tokens, a stop string or a hang-up)
++    // parallel to `ids`: wall ms from the previous committed token (token_ms[0]: from the generate() call, so
++    // it includes prefix lookup + prefill) to this one's on_token callback. Speculative bursts show as ~0 ms.
++    std::vector<double> token_ms;
+ };
+ 
+ // One generation, with the token->text->stop-string plumbing shared by both endpoints.
+@@ -161,20 +164,30 @@ struct RunResult {
+ static RunResult run_generation(const std::vector<int>& ids, const dsv4srv::GenParams& gp,
+                                 bool thinking, const std::vector<std::string>& stops,
+                                 const std::function<bool(const std::string&, const std::string&)>& on_delta,
+-                                dsv4llg::Matcher* gm = nullptr, const std::function<bool()>& cancelled = nullptr) {
++                                dsv4llg::Matcher* gm = nullptr, const std::function<bool()>& cancelled = nullptr,
++                                std::vector<int>* tok_tap = nullptr) {
++    // tok_tap (opt-in, return_token_ids streaming): every committed token is appended in emission order; the
++    // streaming handler drains it into the next chunk's choices[0].token_ids.
+     RunResult out;
+     dsv4srv::StreamSplitter sp(thinking);
+     std::vector<int> gen;
++    std::vector<double> gen_ms, eos_ms;                 // -> out.token_ms, in out.ids order (gen..., EOS)
++    auto t_last = std::chrono::steady_clock::now();
+     size_t emitted = 0;
+     bool stopped = false;
+ 
+     out.stats = g_eng->generate(ids, gp, [&](int tok) -> bool {
++        const auto t_now = std::chrono::steady_clock::now();
++        const double dt_ms = std::chrono::duration<double, std::milli>(t_now - t_last).count();
+         if (gm) gm->commit(tok);                        // before the engine asks for the next mask
+         if (cancelled && cancelled()) return false;     // non-streaming client hung up
++        t_last = t_now;
++        if (tok_tap) tok_tap->push_back(tok);
+         // EOS ends the turn: the final parse wants it in `raw`, but it is not text -- fed to the splitter it
+         // went out as the last content delta of every stream ("...}<｜end▁of▁sentence｜>")
+-        if (tok == g_eng->eos_id()) { out.ids.push_back(tok); out.eos = true; sp.raw += dsv41enc::EOS; return true; }
++        if (tok == g_eng->eos_id()) { out.ids.push_back(tok); eos_ms.push_back(dt_ms); out.eos = true; sp.raw += dsv41enc::EOS; return true; }
+         gen.push_back(tok);
++        gen_ms.push_back(dt_ms);
+         size_t nb = 0;
+         // skip_special=FALSE on purpose: `</think>` and the DSML tool markers are added tokens, and
+         // the splitter downstream is looking for exactly those.
+@@ -198,6 +211,8 @@ static RunResult run_generation(const std::vector<int>& ids, const dsv4srv::GenP
+ 
+     out.raw = sp.raw;
+     out.ids.insert(out.ids.begin(), gen.begin(), gen.end());   // + the EOS pushed above, last
++    out.token_ms = gen_ms;
++    out.token_ms.insert(out.token_ms.end(), eos_ms.begin(), eos_ms.end());
+     size_t cut = 0;
+     if (!stops.empty() && hit_stop(out.raw, stops, cut, &out.stop_hit)) out.raw = out.raw.substr(0, cut);
+     // DSV41_LOG_RAW=1: the full completion text (DSML markers included) to stderr, for tool-call debugging
+@@ -255,6 +270,35 @@ static inline std::string dump_lossy(const json& j) {
+     return j.dump(-1, ' ', false, json::error_handler_t::replace);
+ }
+ 
++// opt-in "return_token_ids": true (vLLM's name). Same shape as dsv4api::sse_chunk plus choices[0].token_ids =
++// the tokens committed since the previous chunk (drained from `tap`). Used ONLY when the flag is set, so a
++// request without it still goes through dsv4api::sse_chunk and is byte-identical to before.
++static std::string sse_chunk_ids(const std::string& id, const std::string& model, long created,
++                                 const std::string& content, const std::string& reasoning,
++                                 const char* finish_reason, std::vector<int>& tap) {
++    json d = json::object();
++    if (!content.empty())   d["content"] = content;
++    if (!reasoning.empty()) d["reasoning_content"] = reasoning;
++    json choice = json::object();
++    choice["index"] = 0;
++    choice["delta"] = d;
++    if (finish_reason) choice["finish_reason"] = finish_reason; else choice["finish_reason"] = nullptr;
++    choice["token_ids"] = tap;
++    tap.clear();
++    json o = json::object();
++    o["id"] = "chatcmpl-" + id;
++    o["object"] = "chat.completion.chunk";
++    o["created"] = created;
++    o["model"] = model;
++    o["choices"] = json::array({choice});
++    return "data: " + dump_lossy(o) + "\n\n";
++}
++
++static bool want_token_ids(const json& body) {
++    return body.contains("return_token_ids") && body["return_token_ids"].is_boolean()
++        && body["return_token_ids"].get<bool>();
++}
++
+ // The final parse of a turn: the reference DSML parser when the block is well-formed, the tolerant one
+ // when the model drifted (dsml_tolerant.h). Repairs and the tool grammar's fate go to the log, one line.
+ static json parse_turn(const std::string& raw, const std::string& mode, const json& tools, const dsv4llg::Matcher* tm) {
+@@ -451,6 +495,7 @@ int main(int argc, char** argv) {
+         const bool thinking = (cr.thinking_mode == "thinking");
+         const std::string id = rand_id();
+         const long created = now_s();
++        const bool want_ids = want_token_ids(body);
+ 
+         dsv4srv::GenParams gp;
+         try { expand_images(ids, images, gp); }
+@@ -521,6 +566,11 @@ int main(int argc, char** argv) {
+                                       {"tokens_per_verify", r.stats.tok_per_verify}};
+                 out["spec_profile"] = spec_profile_json(r.stats.spec);
+                 if (gm && !gm->error().empty()) out["grammar_error"] = gm->error();
++                if (want_ids) {
++                    out["prompt_token_ids"] = ids;
++                    out["choices"][0]["token_ids"] = r.ids;
++                    out["choices"][0]["token_ms"] = r.token_ms;
++                }
+                 res.set_content(dump_lossy(out), "application/json");
+             } catch (const std::exception& e) {
+                 ++m_errors;
+@@ -540,7 +590,7 @@ int main(int argc, char** argv) {
+         res.set_header("Connection", "keep-alive");
+         res.set_header("X-Accel-Buffering", "no");
+         res.set_chunked_content_provider("text/event-stream",
+-            [id, created, ids, gp, thinking, cr, gm](size_t, httplib::DataSink& sink) -> bool {
++            [id, created, ids, gp, thinking, cr, gm, want_ids](size_t, httplib::DataSink& sink) -> bool {
+                 std::lock_guard<std::mutex> lk(g_lock);
+                 ++m_requests;
+                 bool alive = true;
+@@ -557,13 +607,15 @@ int main(int argc, char** argv) {
+                   send("data: " + dump_lossy(o) + "\n\n"); }
+ 
+                 RunResult r;
++                std::vector<int> tap;           // return_token_ids: tokens committed since the last chunk
+                 try {
+                     r = run_generation(ids, gp, thinking, cr.sampling.stop,
+                         [&](const std::string& rr, const std::string& cc) -> bool {
+                             if (!rr.empty() || !cc.empty())
+-                                send(dsv4api::sse_chunk(id, cr.model, created, cc, rr, nullptr));
++                                send(want_ids ? sse_chunk_ids(id, cr.model, created, cc, rr, nullptr, tap)
++                                              : dsv4api::sse_chunk(id, cr.model, created, cc, rr, nullptr));
+                             return alive;
+-                        }, gm.get());
++                        }, gm.get(), nullptr, want_ids ? &tap : nullptr);
+                 } catch (const std::exception& e) {
+                     ++m_errors;
+                     send(std::string("data: ") + json{{"error", {{"message", e.what()}}}}.dump() + "\n\n");
+@@ -591,7 +643,8 @@ int main(int argc, char** argv) {
+                            {"created", created}, {"model", cr.model}, {"choices", json::array({ch})}};
+                     send("data: " + dump_lossy(o) + "\n\n");
+                 }
+-                send(dsv4api::sse_chunk(id, cr.model, created, "", "", has_tc ? "tool_calls" : "stop"));
++                if (want_ids) send(sse_chunk_ids(id, cr.model, created, "", "", has_tc ? "tool_calls" : "stop", tap));
++                else          send(dsv4api::sse_chunk(id, cr.model, created, "", "", has_tc ? "tool_calls" : "stop"));
+ 
+                 // usage on the final chunk (OpenAI's stream_options.include_usage shape), plus the
+                 // timings a local server is actually useful for.
+@@ -606,6 +659,7 @@ int main(int argc, char** argv) {
+                                           {"tokens_per_second", r.stats.tok_per_s},
+                                           {"tokens_per_verify", r.stats.tok_per_verify}}},
+                          {"spec_profile", spec_profile_json(r.stats.spec)}};
++                  if (want_ids) { o["prompt_token_ids"] = ids; o["token_ms"] = r.token_ms; }
+                   send("data: " + dump_lossy(o) + "\n\n"); }
+                 send("data: [DONE]\n\n");
+                 sink.done();
+@@ -706,6 +760,13 @@ int main(int argc, char** argv) {
+         // opt-in: the exact prompt and generated ids (ops/s11_spec.py traces). Text round-trips are
+         // not id-exact, and a draft head is scored on ids.
+         if (body.value("return_ids", false)) { out["prompt_ids"] = ids; out["completion_ids"] = r.ids; }
++        // opt-in (vLLM's name), for the E2 attestation (docs/eval/ATTESTATION.md): same ids under vLLM's keys
++        // plus per-token decode wall ms (RunResult::token_ms; token_ms[0] includes prefill).
++        if (want_token_ids(body)) {
++            out["prompt_token_ids"] = ids;
++            out["choices"][0]["token_ids"] = r.ids;
++            out["choices"][0]["token_ms"] = r.token_ms;
++        }
+         res.set_content(dump_lossy(out), "application/json");
+         } catch (const std::exception& e) {
+             ++m_errors;
+-- 
+2.43.0
+
