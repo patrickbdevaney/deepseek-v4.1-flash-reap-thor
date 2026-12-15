@@ -170,6 +170,9 @@ Thor-only instructions to fall back to their non-tcgen05 paths, plus a fresh ban
 that yet, so treat Spark support as plausible, not shown. The llama.cpp route (GGUF REAP-192) is the more portable one
 today.
 
+A step-by-step Spark recipe (fork rebuild first, then the engine port and its gates) is in
+[PORTING/platforms/dgx-spark.md](PORTING/platforms/dgx-spark.md).
+
 ## Status (2026-12-12): v1.1 released
 
 **v1.1 = U312 with the GPTQ NVFP4 overlay** (312 of 384 experts per layer, 1.767 bpw). How it was made, what was
@@ -302,7 +305,14 @@ scripts/build_v41.sh v41_server && ./start.sh      # same Engram row files as ll
 |---|---|
 | Jetson AGX Thor (128 GB, `sm_110a`), CUDA 13 | Tested: CUDA engine and llama.cpp |
 | Other CUDA GPUs with ≥ 110 GB combined GPU memory, or partial offload | Expected to work with llama.cpp (`CUDA_ARCH=<sm>`); not tested |
-| vLLM, SGLang, upstream llama.cpp | Not supported. V4.1 support in upstream llama.cpp is an unmerged PR ([#28696](https://github.com/ggml-org/llama.cpp/pull/28696)); this fork adds nine commits on top of it |
+| vLLM, SGLang, upstream llama.cpp | Our U312/REAP-192 builds need this repo's engine or our llama.cpp fork (built on the original V4.1 PR [#28696](https://github.com/ggml-org/llama.cpp/pull/28696)). Upstream llama.cpp has supported the **unpruned** V4.1 since [b11870](https://github.com/ggml-org/llama.cpp/releases/tag/b11870) (PR [#31086](https://github.com/ggml-org/llama.cpp/pull/31086)), and vLLM/SGLang serve the unpruned checkpoints on datacentre GPUs; none of them loads our pruned files |
+
+## Porting to other hardware
+
+Researched (not yet tested) recipes for DGX Spark, RTX 50/40/30-series and multi-GPU rigs, H100/H200/B200, Apple
+Silicon, AMD Strix Halo/Radeon/Instinct, Intel Arc and big-RAM CPU hosts: when to port our build and when an upstream
+quant of the unpruned model is the better choice, with a brief for coding agents and a verification contract:
+[PORTING/](PORTING/README.md).
 
 ## Limitations
 
