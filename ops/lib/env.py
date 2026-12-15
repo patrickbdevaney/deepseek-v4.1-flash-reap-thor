@@ -25,7 +25,10 @@ OPS = HERE.parent
 REPO = OPS.parent
 
 # The pinned teacher: deepseek-ai/DeepSeek-V4.1-Flash-1017 at this revision (s00_fetch.sh).
-REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+# 1214 SHIP (2026-12-14): V41_REV / V41_BASE_REPO / V41_TREE select another checkpoint; defaults = 1017.
+REVISION = os.environ.get("V41_REV", "1bae0e1088993b9b82de08f59de5be5a34e42170")
+BASE_REPO = os.environ.get("V41_BASE_REPO", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+TREE_NAME = os.environ.get("V41_TREE", "v41_1017_tree.json")
 SRC = Path(os.environ.get("V41_SRC", Path.home() / "models" / "DeepSeek-V4.1-Flash-1017"))
 WORK = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
 INFERENCE = SRC / "inference"

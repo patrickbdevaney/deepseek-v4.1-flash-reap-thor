@@ -56,7 +56,7 @@ def shard_sha(shard: Path) -> bytes:
     """The pinned sha256 of a shard, from the s00 tree listing (never recomputed from a USB copy). Outside this
     pipeline (a user following the GGUF card with only the base repo's files) there is no tree listing: the
     shard is hashed once, which is a full sequential read of it."""
-    tp = env.SRC.parent / "v41_1017_tree.json"
+    tp = env.SRC.parent / env.TREE_NAME
     if not tp.exists():
         log(f"no {tp.name}: hashing {shard.name} (one sequential read)")
         h = hashlib.sha256()
@@ -68,7 +68,7 @@ def shard_sha(shard: Path) -> bytes:
     for x in tree:
         if x["path"] == shard.name:
             return bytes.fromhex(x["lfs"]["oid"])
-    raise SystemExit(f"FATAL: {shard.name} missing from v41_1017_tree.json")
+    raise SystemExit(f"FATAL: {shard.name} missing from {env.TREE_NAME}")
 
 
 def header(layer: int, n_rows: int, src_sha: bytes, tensor: str, data_sha: bytes) -> bytes:
