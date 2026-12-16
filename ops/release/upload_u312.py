@@ -21,10 +21,15 @@ os.environ.pop("HF_XET_HIGH_PERFORMANCE", None)
 os.environ["HF_XET_FIXED_UPLOAD_CONCURRENCY"] = "8"
 
 W = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
-BUILD = W / "thor" / "KU312"
-OVERLAY = W / "thor" / "overlay_nvfp4"
-REPO_NAME = "DeepSeek-V4.1-Flash-1017-U312-Thor"
-LICENSE = Path.home() / "models" / "DeepSeek-V4.1-Flash-1017" / "LICENSE"   # the source model's licence, as s12 ships
+# 1214 SHIP: V41_RELEASE_REPO (e.g. DeepSeek-V4.1-Flash-1214-U312-Thor), V41_RELEASE_BUILD, V41_RELEASE_OVERLAY,
+# V41_RELEASE_KEEPSET (expected keepset sha256 prefix of the evaluated build), licence from V41_SRC. A non-default repo
+# is created PRIVATE and this script never changes a repo's visibility. Defaults = the 1017 U312 release.
+BUILD = Path(os.environ.get("V41_RELEASE_BUILD", str(W / "thor" / "KU312")))
+OVERLAY = Path(os.environ.get("V41_RELEASE_OVERLAY", str(W / "thor" / "overlay_nvfp4")))
+REPO_NAME = os.environ.get("V41_RELEASE_REPO", "DeepSeek-V4.1-Flash-1017-U312-Thor")
+PRIVATE = REPO_NAME != "DeepSeek-V4.1-Flash-1017-U312-Thor"     # 1017 repo: created public in 12-02 (unchanged)
+KEEPSET = os.environ.get("V41_RELEASE_KEEPSET", "3c866f2d")
+LICENSE = Path(os.environ.get("V41_SRC", str(Path.home() / "models" / "DeepSeek-V4.1-Flash-1017"))) / "LICENSE"   # the source model's licence
 
 
 def log(msg):
@@ -55,7 +60,9 @@ def retry(fn, what, tries=6, wait=60.0):
 def plan():
     tj = json.load(open(BUILD / "thor.json"))
     assert tj.get("complete") and tj["n_routed_experts"] == 312, "KU312 thor.json not a complete 312 build"
-    assert tj["keepset_sha256"].startswith("3c866f2d"), "keepset differs from the evaluated U312@3c866f2d"
+    assert KEEPSET and tj["keepset_sha256"].startswith(KEEPSET), f"keepset differs from the evaluated U312@{KEEPSET}"
+    if PRIVATE and tj.get("source_revision") != os.environ.get("V41_REV"):
+        raise SystemExit(f"thor.json source_revision {tj.get('source_revision')} != V41_REV {os.environ.get('V41_REV')}")
     files = []
     for p in sorted(BUILD.iterdir()):
         if p.is_file():
@@ -94,7 +101,9 @@ def main():
         for p, dst, s in files:
             log(f"  {dst} {p.stat().st_size} {'manifest-sha' if s else 'no-manifest'}")
         return
-    retry(lambda: h.create_repo(repo, repo_type="model", private=False, exist_ok=True), "create_repo")
+    retry(lambda: h.create_repo(repo, repo_type="model", private=PRIVATE, exist_ok=True), "create_repo")
+    if PRIVATE and h.model_info(repo).private is not True:
+        log(f"NOTE: {repo} is already public (not changed here)")
     remote = remote_index(h, repo)
     ov_manifest = {}
     for i, (p, dst, want) in enumerate(files):

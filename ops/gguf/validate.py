@@ -31,9 +31,15 @@ from ops.lib import env, metrics, stats  # noqa: E402
 
 W = env.WORK
 VOCAB = 129280
-PANELS = ["dsml50k", "full_a", "full_b", "full_d", "full_e", "old_confirm"]
-AB = W / "lever2" / "ab"
+# 1214 SHIP: V41_GGUF_VAL_PANELS (comma list), V41_GGUF_VAL_AB (engine control metrics root: <AB>/<panel>/<CTRL>/metrics,
+# e.g. the G-KL s5_g3 V41_G3_OUT root), V41_ENGRAM_DIR (row files); defaults = the 1017 gate.
+PANELS = os.environ.get("V41_GGUF_VAL_PANELS", "dsml50k,full_a,full_b,full_d,full_e,old_confirm").split(",")
+AB = Path(os.environ.get("V41_GGUF_VAL_AB", str(W / "lever2" / "ab")))
 OUTR = W / "gguf" / "validate"
+ENGRAM = os.environ.get("V41_ENGRAM_DIR", str(W / "engram_rows"))
+# 1214 SHIP: V41_GGUF_VAL_ROWS = explicit comma list of row ids, used for every panel instead of "the two lowest rows
+# with control metrics" (1214: one panel x1214, the G-KL rows the engine control scored; default = the 1017 rule).
+ROWS = [int(x) for x in os.environ.get("V41_GGUF_VAL_ROWS", "").split(",") if x.strip()]
 BIN = REPO / "llamacpp" / "fork-pub" / "build-validate" / "bin" / "gguf_score"
 KL_MAX, TOP1_MAX = 0.03, 0.01
 
@@ -47,6 +53,9 @@ def paths(panel):
 def row_set(ctrl="U312g"):
     out = []
     for p in PANELS:
+        if ROWS:
+            out += [(p, r) for r in ROWS]
+            continue
         rs = sorted(int(f.stem[1:]) for f in (AB / p / ctrl / "metrics").glob("r*.npz"))
         out += [(p, r) for r in rs[:2]]
     return out
@@ -96,7 +105,7 @@ def score_row(gguf, panel, r, C, out):
     t0 = time.time()
     with open(tmp / f"r{r:05d}.log", "w") as lf:
         p = subprocess.Popen([str(BIN), gguf, str(tf), str(fifo), "99", "16384"], stdout=lf, stderr=subprocess.STDOUT,
-                             env=dict(os.environ, LLAMA_ENGRAM_ROWFILE_DIR=str(W / "engram_rows")))
+                             env=dict(os.environ, LLAMA_ENGRAM_ROWFILE_DIR=ENGRAM))
         p.wait()
     if p.returncode != 0 and th.is_alive():
         with open(fifo, "wb"):

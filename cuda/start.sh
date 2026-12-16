@@ -1,12 +1,13 @@
 #!/bin/bash
-# Launch v41_server (OpenAI-compatible) for DeepSeek-V4.1-Flash-1017-REAP192 on one Jetson AGX Thor.
+# Launch v41_server (OpenAI-compatible) for a DeepSeek-V4.1-Flash Thor build (1214 312E, 1017 U312 or 1017 REAP192) on one
+# Jetson AGX Thor.
 #
 #   ./start.sh                    32K context, port 8000, NVFP4 dense overlay on, DSpark speculation K=3
 #   SPEC=0 ./start.sh             plain decoding (frees ~6 GiB)
 #   SEQMAX=131072 ./start.sh
 #
 # Settings (environment):
-#   CKPT        the thor-v1 build (hf download patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor)
+#   CKPT        the thor-v1 build (e.g. hf download patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor)
 #                                                                      default ~/models/DeepSeek-V4.1-Flash-1017-REAP192-Thor
 #   ENGRAM_DIR  engram_L1.v41rows / engram_L14.v41rows on NVMe         default $CKPT/engram_rows
 #   SEQMAX      context ceiling (sizes the KV caches)                  default 32768
@@ -14,6 +15,7 @@
 #   OVERLAY_DIR the overlay directory   default $CKPT/overlay_nvfp4_gptq if present (lever 1, GPTQ-rounded), else
 #               $CKPT/overlay_nvfp4 (RTN, the S10-evaluated overlay)
 #   SPEC        DSpark drafts per verify with the checkpoint's own drafter (0 = off)   default 3
+#   MODEL_NAME  name the server reports                                default derived from CKPT (1214 / 1017 U312 / REAP192)
 #   HOST PORT   listen address                                         default 127.0.0.1 8000
 #   EXTRA       further v41_server arguments, appended verbatim
 set -euo pipefail
@@ -29,9 +31,12 @@ PORT=${PORT:-8000}
 die() { echo "start.sh: $*" >&2; exit 1; }
 
 [ -x "$here/build/v41_server" ] || die "no build/v41_server; run scripts/build_v41.sh v41_server first"
-for f in thor.json globals.safetensors layer-39.safetensors tokenizer.json reap_keepset.json; do
+KEEPSET=$CKPT/reap_keepset.json
+[ -f "$KEEPSET" ] || KEEPSET=$CKPT/keepset.json     # U312 builds also name it keepset.json
+for f in thor.json globals.safetensors layer-39.safetensors tokenizer.json; do
     [ -f "$CKPT/$f" ] || die "missing $CKPT/$f"
 done
+[ -f "$KEEPSET" ] || die "missing $CKPT/reap_keepset.json (or keepset.json)"
 for l in 1 14; do
     [ -f "$ENGRAM_DIR/engram_L$l.v41rows" ] || die "missing $ENGRAM_DIR/engram_L$l.v41rows (see README, 'Engram row files')"
 done
@@ -58,8 +63,12 @@ if [ "$OVERLAY" = 1 ]; then
     export DSV4_NVFP4_OVERLAY=$OVERLAY_DIR
 fi
 
-args=(--ckpt "$CKPT" --keepset "$CKPT/reap_keepset.json" --engram "$ENGRAM_DIR" --seqmax "$SEQMAX"
-      --host "$HOST" --port "$PORT" --model DeepSeek-V4.1-Flash-1017-REAP192)
+if [ -z "${MODEL_NAME:-}" ]; then
+    case $CKPT in *1214*) MODEL_NAME=DeepSeek-V4.1-Flash-1214-U312 ;;
+                  *U312*) MODEL_NAME=DeepSeek-V4.1-Flash-1017-U312 ;; *) MODEL_NAME=DeepSeek-V4.1-Flash-1017-REAP192 ;; esac
+fi
+args=(--ckpt "$CKPT" --keepset "$KEEPSET" --engram "$ENGRAM_DIR" --seqmax "$SEQMAX"
+      --host "$HOST" --port "$PORT" --model "$MODEL_NAME")
 [ "$SPEC" -gt 0 ] && args+=(--spec "$SPEC")
 echo "start.sh: v41_server ${args[*]} ${EXTRA:-}" >&2
 # shellcheck disable=SC2086

@@ -1,18 +1,147 @@
-# DeepSeek-V4.1-Flash-1017 on one Jetson AGX Thor
+# DeepSeek-V4.1-Flash on one Jetson AGX Thor
 
-This project aims to run the best DeepSeek-V4.1-Flash-1017 that fits in a single 128 GB unified-memory computer. The
-target is an NVIDIA Jetson AGX Thor, and the same constraints apply to a DGX Spark. "Best" means three things,
-measured rather than assumed:
+**DeepSeek-V4.1-Flash-1214, a 763B-parameter mixture-of-experts model, running at 24 tok/s (32 tok/s with
+speculative decoding) on a single 128 GB NVIDIA Jetson AGX Thor.**
 
-- **Closest to the unpruned model.** Measured as agreement with the original model on held-out text.
-- **Fast enough to use interactively.** At least 15 tok/s at 200k context, and in practice about 25.
-- **Honest about what was lost.** Every gate is written down before the data that decides it, and negative results
-  are kept.
+This repository holds the whole pipeline behind it: calibration corpus, expert saliency, the expert solver,
+quantization, a Thor-native weight format, a pure-CUDA inference server, the GGUF conversion for our llama.cpp fork,
+and the record of every gate and decision.
 
-The repository holds the whole pipeline: corpus building, expert selection, quantization, a Thor-native weight format,
-a pure-CUDA inference server, and the record of every measurement and decision.
+## Latest release: DeepSeek-V4.1-Flash-1214 · 128 GB · 312E (2026-12-16)
 
-## The problem in one paragraph
+| Artifact | What it is |
+|---|---|
+| [**DeepSeek-V4.1-Flash-1214-128GB-312E-Thor**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor) | Thor-native build for the CUDA engine in [`cuda/`](cuda/): 108.3 GiB of weights plus a 3.42 GiB NVFP4 dense overlay. The fast path |
+| [**DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF) | The same weights as a 104.8 GB GGUF in 6 shards, with the vision projector (mmproj) and an optional DSpark drafter |
+| [llama.cpp fork](https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor), branch `deepseek-v4.1-reap-thor`, tag [`v41-1214-u312`](https://github.com/patrickbdevaney/llama.cpp/tree/v41-1214-u312) | Needed for the GGUF. Stock llama.cpp, Ollama and LM Studio cannot load it |
+| `DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` | **Coming, not released.** All 384 experts per layer, the pruned ones read from NVMe |
+
+**How it fits in 128 GB:**
+
+- **312 of 384 routed experts per layer**, chosen by per-domain saliency (routing mass and output norm) and a solver
+  that sets the keep-set and each expert's precision together at a fixed byte budget.
+- **Experts at 1.767 bits per weight on average:** 12,368 of the 12,480 kept slots are IQ1_M, a few sensitive ones are
+  IQ2_XXS, IQ2_XS or Q3_K, and the 77 super-experts keep their original MXFP4 bytes.
+- **An NVFP4 dense path** (attention, sparse indexer, shared expert) with GPTQ rounding.
+- **Engram on NVMe:** the two n-gram tables (~203 GB) are read per token with `O_DIRECT`, a few KB at a time, and never
+  enter RAM.
+
+It is the shipped 1017 recipe (U312 + GPTQ overlay, "U312g") rerun on the 1214 checkpoint, with 1214's own prompt
+encoding, tool-call format (parallel calls included), vision tower and speculative layers carried over.
+
+### Measured on a Jetson AGX Thor
+
+| | CUDA engine (Thor build) | llama.cpp fork (GGUF) |
+|---|---|---|
+| Decode, plain | **24.1 tok/s** at 8K context, **22.4** at 200K | ~8.1 tok/s (16K context) |
+| Decode, speculative | **32.1 tok/s** at 8K (DSpark K=3, 2.71 tokens per verify) | ~9.1 tok/s (DSpark drafter, +14%) |
+| Prefill | 311 tok/s at 8K | ~36 tok/s on short prompts; slow on long ones |
+| Top-32 KL to the unpruned 1214 / top-1 agreement | 0.7511 / 0.7278 | 0.7406 / 0.7295 |
+| Tool-call name and parameter tokens: KL / top-1 | 0.034 / 0.979 | — |
+| Lowest free memory during the runs | 10.1 GiB plain, 4.6 GiB speculative | 11.6 GiB plain (with mmproj), 3.8 GiB with drafter |
+
+Fidelity is teacher-forced against the unpruned DeepSeek-V4.1-Flash-1214 on 15 held-out rows (104,107 tokens; 11
+tool-call, 3 multilingual, 1 knowledge). llama.cpp speeds are medians over 12 prompts with 256-token outputs.
+
+Every release gate was registered before its data. All passed, one of them (G-KL) only under a dated owner amendment
+after it failed its registered limits. The full record (registration, amendments, fixes, results) is in
+[`docs/R1214.md`](docs/R1214.md), with the gate outputs in [`docs/r1214/gates/`](docs/r1214/gates/).
+
+### Honest limits
+
+- **No task benchmarks against the base model yet.** Only fidelity (KL, top-1) and correctness gates have run. The
+  21-suite task replay against the 1017 release is next, and its results will be published whatever they show.
+- **The llama.cpp path is about 3× slower** than the CUDA engine on the same weights (8.15 vs 24.08 tok/s, plain decode).
+- **Tested on Jetson AGX Thor only.** DGX Spark, AMD Strix Halo and 128 GB Apple Silicon are plausible for the GGUF
+  but untested; researched recipes are in [PORTING/](PORTING/README.md). The CUDA engine targets `sm_110a` only.
+- **Context:** fidelity was scored on rows of up to 16,384 tokens; decode speed was measured at 8K and 200K. Quality
+  beyond 16K is not evaluated.
+- **G-KL failed as registered** (kl32 ≤ 0.60, top-1 ≥ 0.75). The rows are mostly tool-call rows, the highest-KL
+  category on 1017 too; the build was accepted on a comparison with 1017 re-weighted to the same mix (0.7511 vs 0.8414),
+  which is an estimate.
+- **Known 1017 weakness, not yet measured on 1214:** looping in long code generation.
+
+### Quick start
+
+The model cards have the full steps. In short:
+
+```bash
+# CUDA engine (fastest; Jetson AGX Thor)
+hf download patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor --local-dir ~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor
+# build the two Engram row files once from the 1214 base checkpoint (see "Engram row files" on the card)
+cd cuda && scripts/build_v41.sh v41_server
+CKPT=~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor ./start.sh     # GPTQ NVFP4 overlay, DSpark K=3, 32K, port 8000
+```
+
+For llama.cpp, build the fork at tag `v41-1214-u312` and follow the
+[GGUF card](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF). The Engram row
+files serve both runtimes; 1017 row files do not fit 1214.
+
+## Reproduce the 1214 build
+
+Everything is in [`ops/r1214/`](ops/r1214/). Each step is resumable and skips work whose verified output exists.
+The steps ran unattended on one Thor, one model-loading process at a time, as queued lines of a GPU chain; run them
+in this order, each detached (`systemd-run --user` or `setsid`).
+
+| # | Step | Script | Device | Output (under `$V41_WORK_ROOT/1214`) |
+|---|---|---|---|---|
+| 1 | Fetch the pinned 1214 revision's small files and shards 43-46; build and verify the Engram row files from shards 47/48, keep their small tensors, delete the shards | `fetch.sh` (+ `shaverify.py`, `engram_small.py`), then `vision_sidecar.py` (vision tensors inside shards 3-34) | CPU | `engram_rows/`, `engram_small/` |
+| 2 | G-ENC: prompt renderer and tool-call parser vs 1214 `encoding.py` | `g_enc.py` (uses [`ops/lib/chatenc.py`](ops/lib/chatenc.py)) | CPU | `gates/g_enc.json` |
+| 3 | Calibration corpus: 14 buckets, 1,520,890 tokens, rendered with 1214's encoder, parallel-call slice, deterministic rebuild check | `corpus_x1214.py --scale 0.60 --check-rebuild` (self-test: `corpus_selftest.py`); then `touch s1/corpus_x1214/READY` | CPU | `s1/corpus_x1214/` |
+| 4 | S1 teacher + saliency pass, decoder shards streamed by a prefetch ring and deleted after their layer; pass validation | `q_s1.sh` (+ `s1_prefetch.sh`) | GPU, ≤ 18 h | `s1/s03_x1214/` (teacher top-32, routing, banks) |
+| 5 | Retire the pass, split the bank, position-protect, solve K=312 | `q_solve.sh` (+ `split_bank.py`, `routing_freq.py`, `demote_check.py`) | CPU | `s5/alloc_U312.json` |
+| 6 | Build sweep, one decoder layer per shard download: dense + gate from the shard, expert pools, loader check, RTN NVFP4 overlay, GPTQ NVFP4 overlay; then globals, finalize, check | `q_build.sh` → `build_sweep.sh` (+ `ring.py`, `sweep.py`, `l1_subcorpus.py`); rehearse with `dry_run.sh` (layers 0-1) | GPU + CPU | `thor/KU312/` with `overlay_nvfp4/`, `overlay_nvfp4_gptq/` |
+| 7 | G-KL and G-SMOKE on the engine | `q_gate.sh` (+ `g_kl.py`, `smoke.py`, `smoke_prompts.json`) | GPU | `gates/g_kl.json`, `gates/g_smoke.json` |
+| 8 | Stage, card, audit, upload, verify the Thor repo | `q_up_thor.sh` (+ `hfrel.py`, `make_cards.py`, `release_audit.py`) | CPU | the HF Thor repo |
+| 9 | GGUF: KV donor with 1214's template, convert, validate vs the engine, mmproj, drafter, served template/EOS/smoke/vision/drafter checks | `q_gguf.sh` (+ `gguf_tmpl_check.py`) | CPU + GPU | `gguf/full/*.gguf`, `gates/g_gguf.json`, `gates/g_draft.json` |
+| 10 | Fork tag, audit, split into shards, upload, verify the GGUF repo | `q_up_gguf.sh` | CPU | the HF GGUF repo |
+| 11 | Post-ship L2 task replay vs the stored 1017 U312g run (informational) | `q_l2_post.sh` | GPU | not run yet |
+
+`bin_smoke.sh` smoke-tests the fork's prebuilt aarch64 release binary on the GGUF.
+
+**Settings.** The scripts source [`ops/r1214/env1214.sh`](ops/r1214/env1214.sh), which pins the base revision and reads:
+
+| variable | meaning | default |
+|---|---|---|
+| `V41_WORK_ROOT` | work root; the 1214 run lives in `$V41_WORK_ROOT/1214` | `$HOME/models/v41-work` |
+| `V41_1214_SRC` | the 1214 base checkpoint directory | `$HOME/models/DeepSeek-V4.1-Flash-1214` |
+| `V41_OK_DIR` | sha-verified download markers | `$HOME/models/v41_1214_ok` |
+| `V41_ENGINE` | checkout whose `cuda/build/` holds `v41_decode` and `v41_server` for the gates | this repository |
+| `V41_REPO` | this repository | the checkout the script is in |
+
+**What you need besides this repository:**
+
+- Hardware: a Jetson AGX Thor (128 GB) with CUDA 13 and liburing, and a local NVMe drive. Decoder shards are streamed
+  a few at a time and deleted after use; every step keeps a 60 GiB NVMe floor. The Engram row files take ~203 GB and
+  the unsplit GGUF ~98 GiB. The scripts use `sudo -n` (for `drop_caches`) and `systemd-run --user`.
+- A Python environment at `.venv/` (torch, numpy, safetensors, tokenizers, huggingface_hub with the `hf` CLI, jinja2).
+- The engine built from [`cuda/`](cuda/) (`scripts/build_v41.sh`). The gates ran the v1.1 build,
+  which predates the TempQuant sampling default; set `V41_TEMPQUANT=1` to match it on sampled requests. Greedy and
+  teacher-forced results are the same either way.
+- Two llama.cpp checkouts, not vendored here: `llamacpp/fork-pub`, our fork at tag `v41-1214-u312` with a CUDA build in
+  `build-validate/` (`q_gguf.sh` and `q_up_gguf.sh` check its code against the gated commit set), and
+  `llamacpp/llama.cpp`, whose `convert_hf_to_gguf.py` writes the mmproj.
+- Benchmark prompt ids for the speed arms: `python3 ops/bench/s0_mkids.py ops/logs/s0/ids 8192 200000`. They are built
+  from this repository's own files, so a later checkout gives a different (same-length) prompt.
+- **Inputs from the 1017 run.** The 1214 corpus reuses whole rows of the 1017 s02 corpus (`$V41_WORK_ROOT/corpus`,
+  rebuilt by `ops/s02_calib_corpus.py`; provenance in [`results/work/corpus/`](results/work/corpus/)) and the S1 source
+  downloads (`ops/s1/build_corpus.py`). The solver reuses 1017's quant-error proxy constants
+  ([`docs/r1214/inputs/s07_alloc_1017.json`](docs/r1214/inputs/s07_alloc_1017.json); point `S5_ERR_JSON` at it).
+  The dry run uses the 1017 banks as stand-ins. Step 11 needs the stored 1017 U312g L2 run.
+- The G-KL row list is [`docs/r1214/inputs/gkl_rows.json`](docs/r1214/inputs/gkl_rows.json); copy it to
+  `$V41_WORK_ROOT/1214/gates/` before step 7.
+- The tail step of the build sweep (the 72 pruned experts per layer, for the 384E release) needs
+  `ops/c2/tail_nvme.py`, which ships with that release; without it the sweep skips the step.
+- Steps 8 and 10 upload to our Hugging Face account and push a tag to our fork. They are here as the record of how the
+  release was audited and verified; point them at your own repos before running them.
+
+The scripts write progress markers under `ops/progress/state/` and activity lines under `ops/logs/`; both are local.
+
+## How it fits: the problem and the approach
+
+These sections were written for 1017. 1214 has the same architecture, so they apply unchanged.
+
+### The problem in one paragraph
 
 V4.1-Flash-1017 has about 763B parameters:
 
@@ -25,7 +154,7 @@ and the GPU, so there is no separate VRAM. We measured about 247 GB/s of reachab
 almost entirely by how many bytes each token has to read. The model is several times too big, so it has to shrink by
 roughly 85% without losing its mind, and still read as few bytes per token as possible.
 
-## The approach: put each kind of weight where it costs least
+### The approach: put each kind of weight where it costs least
 
 | Tier | What lives there | Why it works |
 |---|---|---|
@@ -39,7 +168,58 @@ nearly all their size in experts. Experts must be multiplied, so reading them fr
 and we measured that streaming experts is a dead end for interactive speed. Engram's 189 GiB is a table that is
 *looked up*, so it can live on the SSD for free.
 
-## Builds
+
+## Compatibility
+
+| Platform | State |
+|---|---|
+| Jetson AGX Thor (128 GB, `sm_110a`), CUDA 13 | Tested: CUDA engine and llama.cpp |
+| Other CUDA GPUs with ≥ 110 GB combined GPU memory, or partial offload | Expected to work with llama.cpp (`CUDA_ARCH=<sm>`); not tested |
+| vLLM, SGLang, upstream llama.cpp | Our 1214 312E, U312 and REAP-192 builds need this repo's engine or our llama.cpp fork (built on the original V4.1 PR [#28696](https://github.com/ggml-org/llama.cpp/pull/28696)). Upstream llama.cpp has supported the **unpruned** V4.1 since [b11870](https://github.com/ggml-org/llama.cpp/releases/tag/b11870) (PR [#31086](https://github.com/ggml-org/llama.cpp/pull/31086)), and vLLM/SGLang serve the unpruned checkpoints on datacentre GPUs; none of them loads our pruned files |
+
+## Porting to other hardware
+
+Researched (not yet tested) recipes for DGX Spark, RTX 50/40/30-series and multi-GPU rigs, H100/H200/B200, Apple
+Silicon, AMD Strix Halo/Radeon/Instinct, Intel Arc and big-RAM CPU hosts: when to port our build and when an upstream
+quant of the unpruned model is the better choice, with a brief for coding agents and a verification contract:
+[PORTING/](PORTING/README.md).
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| [`RESULTS.md`](RESULTS.md) | Every measured result, rendered from artifacts by `ops/s13_results.py`; no hand-typed numbers |
+| [`DECISIONS.md`](DECISIONS.md), [`ops/decisions/`](ops/decisions/) | Each choice, who made it, when, and the evidence |
+| [`results/`](results/) | Intermediate data: JSON results, ledgers, keep-sets, masks, gate decisions, logs, corpus provenance; sha256 in [`results/MANIFEST.json`](results/MANIFEST.json) |
+| [`ops/`](ops/) | Pipeline stages `s00`–`s13`, pre-registered gates, systemd units |
+| [`ops/r1214/`](ops/r1214/) | The 1214 build, gates, GGUF conversion and release tooling ([order](#reproduce-the-1214-build)) |
+| [`docs/R1214.md`](docs/R1214.md), [`docs/r1214/`](docs/r1214/) | The 1214 gate record: registration, amendments, fixes, results and gate JSONs |
+| [`cuda/`](cuda/) | CUDA engine and OpenAI-compatible server for the Thor build |
+| [`llamacpp/`](llamacpp/) | llama.cpp patches, REAP-aware converter, Engram row-file tools, GGUF ladder, follow-on plan |
+| [`docs/`](docs/) | Engineering analyses (decode parity with the V4-Flash-0731 engine) |
+| [`pipeline-plan/PLAN.md`](pipeline-plan/PLAN.md), [`REPORT.md`](REPORT.md), [`notes/`](notes/) | The 2026-10-19 plan and the research that chose model and recipe; `PLAN.md` wins where they disagree |
+
+## History: the DeepSeek-V4.1-Flash-1017 releases
+
+The project started on DeepSeek-V4.1-Flash-1017. Its builds, measurements and releases are kept below as they were
+published; the 1214 release reuses the U312g recipe and the engine described here. Plans and status lines are as they
+stood when written.
+
+### Original aim
+
+The project set out to run the best DeepSeek-V4.1-Flash-1017 that fits in a single 128 GB unified-memory computer. The
+target is an NVIDIA Jetson AGX Thor, and the same constraints apply to a DGX Spark. "Best" means three things,
+measured rather than assumed:
+
+- **Closest to the unpruned model.** Measured as agreement with the original model on held-out text.
+- **Fast enough to use interactively.** At least 15 tok/s at 200k context, and in practice about 25.
+- **Honest about what was lost.** Every gate is written down before the data that decides it, and negative results
+  are kept.
+
+The repository holds the whole pipeline: corpus building, expert selection, quantization, a Thor-native weight format,
+a pure-CUDA inference server, and the record of every measurement and decision.
+
+### Builds
 
 The project has gone through three generations. Each was measured against the previous one by the same scorer.
 
@@ -49,7 +229,7 @@ The project has gone through three generations. Each was measured against the pr
 | **F-A** (FA206) | 206 | GPTQ K-quants | — | Failed its gate on 11-25: better overall, but worse on English code, finance, general and science |
 | **U312** (current spine) | **312 of 384** | **D2: mostly IQ1_M (1.75 bpw)**, 77 super-experts MXFP4 | **~94 GiB** with the NVFP4 overlay | Promoted 11-26; under final evaluation (S10), not released |
 
-### Why U312 keeps more experts at fewer bits
+#### Why U312 keeps more experts at fewer bits
 
 Our earlier GLM-5.3 work measured that pruning an expert costs far more quality per byte saved than quantizing it,
 at least in the 4-bit regime. Fake-quant replay arms at **matched bytes** (S2-lite: U256, U288, U312 and U320 against
@@ -61,7 +241,7 @@ the GPU decodes from shared-memory tables straight into tensor-core MMA. It stre
 rate as the Q2_K kernel, while reading 22–33% fewer bytes ([`docs/D2_KERNEL.md`](docs/D2_KERNEL.md)). Decode is
 bit-identical for any batch size M=1..8, which is what lets speculative decoding stay exact.
 
-### Head to head: U312 vs A192
+#### Head to head: U312 vs A192
 
 Both builds were scored by the same engine on 23 held-out text rows (159,636 tokens), mostly tool-call transcripts
 and multilingual text.
@@ -77,7 +257,7 @@ and multilingual text.
 These rows are a different, harder set than the release's confirm split, so the A192 numbers here are not comparable
 with the release table below.
 
-## The CUDA server
+### The CUDA server
 
 [`cuda/`](cuda/) is a from-scratch CUDA engine and an OpenAI-compatible server (`v41_server`) for this one model on
 `sm_110a`. Its main parts:
@@ -101,7 +281,7 @@ Measured speeds (tok/s, one stream, greedy):
 
 U312's prefill is slower because the D2 path does not yet have a batched prefill kernel. That is runbook item 10.
 
-## How we measure
+### How we measure
 
 - **Teacher-forced agreement, scored by the real engine.**
   - The unpruned model's top-32 log-probabilities are cached once for every evaluation row. That teacher pass runs on
@@ -135,7 +315,7 @@ The evaluation ladder for the final build:
   MMLU-Pro, tool calls, code, math, finance, science and security. A loop shows up as an answer that hits its length
   cap.
 
-## The cold tier (planned)
+### The cold tier (planned)
 
 U312 drops 72 experts per layer. The cold tier would keep them on the NVMe drive and load one only when a token routes
 to it.
@@ -156,7 +336,7 @@ to it.
 - **During prefill a loaded expert serves the whole chunk,** so the cost amortizes.
 - **Status:** it is scheduled after the S10 evaluation, with its own pre-registered gate.
 
-## Other 128 GB unified-memory machines (DGX Spark)
+### Other 128 GB unified-memory machines (DGX Spark)
 
 | | Jetson AGX Thor | DGX Spark |
 |---|---|---|
@@ -173,7 +353,7 @@ today.
 A step-by-step Spark recipe (fork rebuild first, then the engine port and its gates) is in
 [PORTING/platforms/dgx-spark.md](PORTING/platforms/dgx-spark.md).
 
-## Status (2026-12-12): v1.1 released
+### Status (2026-12-12): v1.1 released
 
 **v1.1 = U312 with the GPTQ NVFP4 overlay** (312 of 384 experts per layer, 1.767 bpw). How it was made, what was
 tested, and what did not work: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
@@ -194,7 +374,7 @@ tested, and what did not work: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
   engine fetch path is not built yet. The pre-registered standard-benchmark evaluation
   ([`docs/eval/PROTOCOL_V2.md`](docs/eval/PROTOCOL_V2.md)) runs after v1.1.
 
-## Released artifacts: REAP-192 (October 2026)
+### Released artifacts: REAP-192 (October 2026)
 
 | Artifact | Format | State |
 |---|---|---|
@@ -206,7 +386,7 @@ tested, and what did not work: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
 
 See [`llamacpp/NEXT.md`](llamacpp/NEXT.md) for what is left on long context.
 
-### Results (REAP-192)
+#### Results (REAP-192)
 
 The evaluation is a teacher-forced comparison against the unpruned model. It runs on a pre-registered confirm split
 of held-out documents that no pruning or quantization decision saw: 26 documents, 185,565 scored tokens. Top-1 is
@@ -247,7 +427,7 @@ The CUDA server's plain decode runs at about 74% of the reachable bandwidth roof
 against 247 GB/s measured with TMA bulk copies ([`docs/zenith/LEDGER.md`](docs/zenith/LEDGER.md)). Every speedup since the first working build (8.10 tok/s) kept
 greedy ids identical. The history is in [`docs/ZENITH_LOOP.md`](docs/ZENITH_LOOP.md) and [`docs/zenith/`](docs/zenith/).
 
-### Method (REAP-192 pipeline)
+#### Method (REAP-192 pipeline)
 
 ```
 DeepSeek-V4.1-Flash-1017 (384 experts/layer, MXFP4 experts, 763B)
@@ -273,7 +453,7 @@ DeepSeek-V4.1-Flash-1017 (384 experts/layer, MXFP4 experts, 763B)
   ([`ops/chain.sh`](ops/chain.sh), [`ops/chain2.sh`](ops/chain2.sh)).
 
 
-## Getting started
+### Getting started (1017 builds)
 
 **llama.cpp (GGUF).** Requires a CUDA GPU or unified-memory system with enough memory for the 85.6 GiB L3 GGUF and
 its runtime. You also need about 200 GB of NVMe for the Engram row files.
@@ -299,22 +479,7 @@ hf download patrickbdevaney/DeepSeek-V4.1-Flash-1017-REAP192-Thor --local-dir ~/
 scripts/build_v41.sh v41_server && ./start.sh      # same Engram row files as llama.cpp
 ```
 
-## Compatibility
-
-| Platform | State |
-|---|---|
-| Jetson AGX Thor (128 GB, `sm_110a`), CUDA 13 | Tested: CUDA engine and llama.cpp |
-| Other CUDA GPUs with ≥ 110 GB combined GPU memory, or partial offload | Expected to work with llama.cpp (`CUDA_ARCH=<sm>`); not tested |
-| vLLM, SGLang, upstream llama.cpp | Our U312/REAP-192 builds need this repo's engine or our llama.cpp fork (built on the original V4.1 PR [#28696](https://github.com/ggml-org/llama.cpp/pull/28696)). Upstream llama.cpp has supported the **unpruned** V4.1 since [b11870](https://github.com/ggml-org/llama.cpp/releases/tag/b11870) (PR [#31086](https://github.com/ggml-org/llama.cpp/pull/31086)), and vLLM/SGLang serve the unpruned checkpoints on datacentre GPUs; none of them loads our pruned files |
-
-## Porting to other hardware
-
-Researched (not yet tested) recipes for DGX Spark, RTX 50/40/30-series and multi-GPU rigs, H100/H200/B200, Apple
-Silicon, AMD Strix Halo/Radeon/Instinct, Intel Arc and big-RAM CPU hosts: when to port our build and when an upstream
-quant of the unpruned model is the better choice, with a brief for coding agents and a verification contract:
-[PORTING/](PORTING/README.md).
-
-## Limitations
+### Limitations (1017 REAP-192)
 
 - **Multilingual.** At 192 experts, multilingual agreement drops the most of any domain: top-1 0.52 on the screen
   split, against 0.75–0.99 elsewhere. The keep-set trades it for general and finance text. The s10 gate passed only
@@ -333,23 +498,10 @@ quant of the unpruned model is the better choice, with a brief for coding agents
 - **Evaluation scope.** All quality numbers are agreement with the teacher, not downstream task benchmarks. The
   confirm split rests on 26 documents, so per-domain figures are directional.
 
-## Repository map
-
-| Path | Contents |
-|---|---|
-| [`RESULTS.md`](RESULTS.md) | Every measured result, rendered from artifacts by `ops/s13_results.py`; no hand-typed numbers |
-| [`DECISIONS.md`](DECISIONS.md), [`ops/decisions/`](ops/decisions/) | Each choice, who made it, when, and the evidence |
-| [`results/`](results/) | Intermediate data: JSON results, ledgers, keep-sets, masks, gate decisions, logs, corpus provenance; sha256 in [`results/MANIFEST.json`](results/MANIFEST.json) |
-| [`ops/`](ops/) | Pipeline stages `s00`–`s13`, pre-registered gates, systemd units |
-| [`cuda/`](cuda/) | CUDA engine and OpenAI-compatible server for the Thor build |
-| [`llamacpp/`](llamacpp/) | llama.cpp patches, REAP-aware converter, Engram row-file tools, GGUF ladder, follow-on plan |
-| [`docs/`](docs/) | Engineering analyses (decode parity with the V4-Flash-0731 engine) |
-| [`pipeline-plan/PLAN.md`](pipeline-plan/PLAN.md), [`REPORT.md`](REPORT.md), [`notes/`](notes/) | The 2026-10-19 plan and the research that chose model and recipe; `PLAN.md` wins where they disagree |
-
-## Reproducing
+## Reproducing the 1017 releases
 
 Every stage is resumable and writes its artifacts under `$V41_WORK`. `bash ops/chain.sh` followed by
-`bash ops/chain2.sh` runs the exact sequence used for this release. The teacher pass needs the 475 GiB source
+`bash ops/chain2.sh` runs the exact sequence used for the REAP-192 release. The teacher pass needs the 475 GiB source
 checkpoint on local storage. The per-stage logs in [`results/`](results/) record each stage's wall-clock time.
 
 ## Contributing and contact
@@ -360,6 +512,7 @@ reported numbers. Pull requests are not being accepted yet.
 ## License
 
 - **Model weights:** MIT, inherited from
+  [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) and
   [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017).
 - **llama.cpp fork:** MIT.
 - **Code in this repository:** MIT ([`LICENSE`](LICENSE)). Vendored third-party code keeps its own license
@@ -370,6 +523,13 @@ reported numbers. Pull requests are not being accepted yet.
 ## Citation
 
 ```bibtex
+@misc{devaney2026dsv41u312thor1214,
+  title        = {DeepSeek-V4.1-Flash-1214-128GB-312E-Thor: a 312-of-384 expert (U312g) DeepSeek-V4.1-Flash-1214 for one Jetson AGX Thor},
+  author       = {Patrick Devaney},
+  year         = {2026},
+  howpublished = {\url{https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor}}
+}
+
 @misc{devaney2026dsv41reap,
   title  = {DeepSeek-V4.1-Flash-1017 REAP-192 for a single Jetson AGX Thor},
   author = {Devaney, Patrick},

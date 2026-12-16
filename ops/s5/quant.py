@@ -41,6 +41,9 @@ import d2_convert as DC  # noqa: E402
 DIM, INTER, QK = 5120, 2304, 256
 WORK = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
 POOL = WORK / "thor" / "POOL384"
+# 1214 SHIP: S5_IMP_WORK = the work root whose s03/bank + s1/bank feed importance() (default V41_WORK); dry runs may
+# point it at the 1017 banks as a stand-in. A missing POOL384 under V41_WORK already means "no pool bytes" (RTN).
+IMP_WORK = Path(os.environ.get("S5_IMP_WORK", str(WORK)))
 GGML_LIB = Path(os.environ.get("S5_GGML_BASE", Path.home() / "deepseek-v4.1-flash-reap-thor" / "llamacpp" / "llama.cpp"
                                / "build-thor" / "bin" / "libggml-base.so"))
 GGML_ID = {"Q2_K": 10, "Q3_K": 11, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ1_M": 29}
@@ -148,13 +151,13 @@ def gg() -> Ggml:
 # ----------------------------------------------------------------------------- importance
 def importance(L: int, n0: float = 5120.0, s1: bool = True) -> dict:
     """{'in': [384, 5120], 'mid': [384, 2304]} float32 per-expert column importance (mean ~1 per expert)."""
-    b3 = np.load(WORK / "s03" / "bank" / f"L{L}.npz")
+    b3 = np.load(IMP_WORK / "s03" / "bank" / f"L{L}.npz")
     n = b3["n_tok"].astype(np.float64)
     nn = np.maximum(n, 1)[:, None]
     x_in, x_mid = b3["x2_in"] / nn, b3["x2_mid"] / nn
     norm = lambda a: a / np.maximum(a.mean(axis=-1, keepdims=True), 1e-30)
     A_in, A_mid = norm(x_in + 1e-30), norm(x_mid + 1e-30)
-    s1p = WORK / "s1" / "bank" / f"L{L}.npz"
+    s1p = IMP_WORK / "s1" / "bank" / f"L{L}.npz"
     used_s1 = False
     if s1 and s1p.exists():
         y = np.load(s1p)

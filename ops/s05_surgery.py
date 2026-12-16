@@ -42,8 +42,8 @@ from ops.lib import env, keepset, orchestrate, st_io  # noqa: E402
 
 STAGE = "s05"
 OUT = env.WORK / "s05"
-TREE = env.SRC.parent / "v41_1017_tree.json"
-BASE_REPO = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+TREE = env.SRC.parent / env.TREE_NAME                 # V41_TREE (default v41_1017_tree.json)
+BASE_REPO = env.BASE_REPO                            # V41_BASE_REPO (default deepseek-ai/DeepSeek-V4.1-Flash-1017)
 N_SHARDS = 48
 ENGRAM_SHARDS = (47, 48)
 
@@ -174,7 +174,7 @@ def local_master_dir(tag: str) -> Path:
 
 def default_repo(n_keep: int) -> str:
     from huggingface_hub import HfApi
-    return f"{HfApi().whoami()['name']}/DeepSeek-V4.1-Flash-1017-REAP{n_keep}-MXFP4"
+    return f"{HfApi().whoami()['name']}/{BASE_REPO.split('/')[-1]}-REAP{n_keep}-MXFP4"
 
 
 def check_arbitration(fp: str) -> None:

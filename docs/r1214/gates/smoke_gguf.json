@@ -1,0 +1,380 @@
+{
+ "verdict": "PASS",
+ "n": 20,
+ "n_ok": 20,
+ "loops": 0,
+ "parallel_max_calls": 3,
+ "base": "http://127.0.0.1:18081",
+ "model": "DeepSeek-V4.1-Flash-1214-U312-GPTQ",
+ "ts": "2026-12-16T14:05:16-0500",
+ "rows": [
+  {
+   "id": "s01_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 5.3,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 39,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "The capital of Australia is Canberra.",
+   "ok": true
+  },
+  {
+   "id": "s02_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 18.0,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 143,
+   "expect_info": {},
+   "content_tail": "gths are scattered much more strongly by atmospheric molecules than longer red wavelengths (Rayleigh scattering). This scattered blue light reaches our eyes from all directions, making the sky appear blue. Violet scatters even more, but human eyes are less sensitive to it and much of it is absorbed.",
+   "ok": true
+  },
+  {
+   "id": "s03_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 58.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 489,
+   "expect_info": {},
+   "content_tail": "Winter winds blow cold\nLighthouse beam cuts through the snow\nGuides ships through the storm",
+   "ok": true
+  },
+  {
+   "id": "s04_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 20.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 168,
+   "expect_info": {},
+   "content_tail": "La biblioth\u00e8que ouvre \u00e0 neuf heures demain matin.",
+   "ok": true
+  },
+  {
+   "id": "s05_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 18.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 151,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "3 + (2 \u00d7 6) \u2212 4  \n= 3 + 12 \u2212 4  \n= 15 \u2212 4  \n= **11 apples**",
+   "ok": true
+  },
+  {
+   "id": "s06_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 50.1,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 415,
+   "expect_info": {},
+   "content_tail": "ue if s is a palindrome, ignoring case and non-alphanumeric characters.\n\n    >>> is_palindrome(\"A man, a plan, a canal: Panama\")\n    True\n    >>> is_palindrome(\"hello world\")\n    False\n    \"\"\"\n    filtered = \"\".join(ch.casefold() for ch in s if ch.isalnum())\n    return filtered == filtered[::-1]\n```",
+   "ok": true
+  },
+  {
+   "id": "s07_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 249.3,
+   "finish": "length",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s08_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 113.9,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 983,
+   "expect_info": {},
+   "content_tail": "_at >= '2025-01-01'\n  AND o.created_at <  '2026-01-01'\nGROUP BY c.id, c.name\nORDER BY total_order_amount DESC;\n```\n\nThis sums each customer\u2019s 2025 order amounts and returns the three highest totals. If ties at third place must all be included, use a ranked CTE with `RANK()` instead of `LIMIT`/`TOP`.",
+   "ok": true
+  },
+  {
+   "id": "s09_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 245.8,
+   "finish": "length",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s10_tool_single",
+   "category": "tool_single",
+   "http": 200,
+   "seconds": 14.6,
+   "finish": "tool_calls",
+   "n_calls": 1,
+   "calls": [
+    [
+     "get_weather",
+     {
+      "city": "Paris",
+      "unit": "celsius"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 88,
+   "expect_info": {
+    "max_calls": true,
+    "names": true
+   },
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s11_tool_parallel",
+   "category": "tool_parallel",
+   "http": 200,
+   "seconds": 33.7,
+   "finish": "tool_calls",
+   "n_calls": 3,
+   "calls": [
+    [
+     "get_weather",
+     {
+      "city": "Tokyo",
+      "unit": "celsius"
+     }
+    ],
+    [
+     "get_weather",
+     {
+      "city": "Oslo",
+      "unit": "celsius"
+     }
+    ],
+    [
+     "get_time",
+     {
+      "timezone": "Asia/Tokyo"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 234,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s12_tool_parallel",
+   "category": "tool_parallel",
+   "http": 200,
+   "seconds": 26.0,
+   "finish": "tool_calls",
+   "n_calls": 2,
+   "calls": [
+    [
+     "web_search",
+     {
+      "query": "latest stable Linux kernel version",
+      "max_results": 5
+     }
+    ],
+    [
+     "calculator",
+     {
+      "expression": "1234 * 5678"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 174,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s13_tool_result_followup",
+   "category": "tool_result_followup",
+   "http": 200,
+   "seconds": 12.9,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 58,
+   "expect_info": {
+    "contains": true,
+    "max_calls": true
+   },
+   "content_tail": "Here's the current weather:\n\n- **Paris:** 14\u00b0C, cloudy\n- **Rome:** 21\u00b0C, sunny\n\nRome is noticeably warmer and sunnier than Paris right now. Let me know if you'd like the temperatures in Fahrenheit or need anything else!",
+   "ok": true
+  },
+  {
+   "id": "s14_tool_none_needed",
+   "category": "tool_none_needed",
+   "http": 200,
+   "seconds": 7.6,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 24,
+   "expect_info": {
+    "max_calls": true
+   },
+   "content_tail": "2 + 2 = 4.",
+   "ok": true
+  },
+  {
+   "id": "s15_tool_file",
+   "category": "tool_file",
+   "http": 200,
+   "seconds": 11.4,
+   "finish": "tool_calls",
+   "n_calls": 1,
+   "calls": [
+    [
+     "read_file",
+     {
+      "path": "README.md"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 62,
+   "expect_info": {
+    "names": true
+   },
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s16_multiturn",
+   "category": "multiturn",
+   "http": 200,
+   "seconds": 7.3,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 46,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "Your name is Ada, and you like sailing.",
+   "ok": true
+  },
+  {
+   "id": "s17_multilingual",
+   "category": "multilingual",
+   "http": 200,
+   "seconds": 58.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 481,
+   "expect_info": {},
+   "content_tail": "\u5149\u5408\u4f5c\u7528\u662f\u690d\u7269\u3001\u85fb\u7c7b\u7b49\u751f\u7269\u5229\u7528\u9633\u5149\u3001\u6c34\u548c\u4e8c\u6c27\u5316\u78b3\u5236\u9020\u8461\u8404\u7cd6\u5e76\u91ca\u653e\u6c27\u6c14\u7684\u751f\u7269\u8fc7\u7a0b\u3002\u8fd9\u4e00\u8fc7\u7a0b\u53d1\u751f\u5728\u53f6\u7eff\u4f53\u4e2d\uff0c\u53f6\u7eff\u7d20\u5438\u6536\u5149\u80fd\u9a71\u52a8\u5316\u5b66\u53cd\u5e94\uff0c\u628a\u5149\u80fd\u8f6c\u5316\u4e3a\u5316\u5b66\u80fd\u3002\u5149\u5408\u4f5c\u7528\u4e3a\u751f\u7269\u63d0\u4f9b\u98df\u7269\u548c\u6c27\u6c14\uff0c\u7ef4\u6301\u5927\u6c14\u4e2d\u6c27\u6c14\u4e0e\u4e8c\u6c27\u5316\u78b3\u7684\u5e73\u8861\uff0c\u662f\u5730\u7403\u751f\u547d\u80fd\u91cf\u5faa\u73af\u7684\u57fa\u7840\u3002",
+   "ok": true
+  },
+  {
+   "id": "s18_reasoning",
+   "category": "reasoning",
+   "http": 200,
+   "seconds": 22.9,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 187,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "The ball costs **$0.05 (5 cents)**.\n\nLet the ball cost \\(x\\). Then the bat costs \\(x + 1.00\\), and:\n\n\\[\nx + (x + 1.00) = 1.10\n\\]\n\n\\[\n2x = 0.10\n\\]\n\n\\[\nx = 0.05\n\\]\n\nSo the bat costs $1.05 and the ball costs $0.05, totaling $1.10.",
+   "ok": true
+  },
+  {
+   "id": "s19_special_token_literal",
+   "category": "special_token_literal",
+   "http": 200,
+   "seconds": 246.1,
+   "finish": "length",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "The model outputs tool calls in a special format? In OpenAI-compatible API, tool calls are returned as `tool_calls` JSON. But raw model output may use DSML. DeepSeek-V3 uses \"DeepSeek Markup Language\" for tool calls? I saw a blog about DeepSeek tool calling: \"DeepSeek uses a special token `<\uff5cDSML\uff5c>`",
+   "ok": true
+  },
+  {
+   "id": "s20_grounding_literal",
+   "category": "grounding_literal",
+   "http": 200,
+   "seconds": 130.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 1034,
+   "expect_info": {},
+   "content_tail": "highlight, verify, or reason about the referenced object. The exact coordinate convention depends on the model: coordinates may be pixel coordinates or normalized values, and the tuple order may vary by specification. Thus the example should be interpreted according to that model\u2019s grounding format.",
+   "ok": true
+  }
+ ]
+}

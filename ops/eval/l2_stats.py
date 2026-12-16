@@ -22,6 +22,8 @@ PAIRS = [("U312", "A192"), ("FA206", "A192"), ("U312", "FA206")]
 # Extra arms/pairs via env (tick 136): L2_ARMS="U312g=U312g.l2" L2_PAIRS="U312g:U312,U312g:A192"
 ARMS.update(dict(x.split("=", 1) for x in os.environ.get("L2_ARMS", "").split(",") if x))
 PAIRS += [tuple(x.split(":", 1)) for x in os.environ.get("L2_PAIRS", "").split(",") if x]
+if os.environ.get("L2_PAIRS_ONLY") == "1":   # 1214 post-ship: report only the L2_PAIRS (default: the S10 pairs too)
+    PAIRS = [tuple(x.split(":", 1)) for x in os.environ.get("L2_PAIRS", "").split(",") if x]
 KEYS = ("suite", "harness_version", "item_ids_sha256", "gen", "seqmax")
 
 

@@ -1,0 +1,237 @@
+{
+ "gate": "G-ENC",
+ "ts": "2026-12-14T11:37:06-0500",
+ "ckpt": "~/models/DeepSeek-V4.1-Flash-1214",
+ "V41_SRC": "~/models/DeepSeek-V4.1-Flash-1214",
+ "ours_is_1214": true,
+ "golden_ckpt": {
+  "n": 5,
+  "pass": 5,
+  "fail": [],
+  "ok": true
+ },
+ "golden_ours": {
+  "n": 5,
+  "pass": 5,
+  "fail": [],
+  "ok": true
+ },
+ "parallel_rt": {
+  "cases": [
+   {
+    "mode": "thinking",
+    "text_equal": true,
+    "ids_equal": true,
+    "n_tokens": 728,
+    "decode_equal": true,
+    "dsml_tokens": 37,
+    "turns": 4,
+    "calls_per_turn": [
+     3,
+     0,
+     2,
+     0
+    ],
+    "strict_parse_equal": true,
+    "tolerant_parse_equal": true,
+    "n_turns_ok": true,
+    "ok": true
+   },
+   {
+    "mode": "chat",
+    "text_equal": true,
+    "ids_equal": true,
+    "n_tokens": 686,
+    "decode_equal": true,
+    "dsml_tokens": 37,
+    "turns": 4,
+    "calls_per_turn": [
+     3,
+     0,
+     2,
+     0
+    ],
+    "strict_parse_equal": true,
+    "tolerant_parse_equal": true,
+    "n_turns_ok": true,
+    "ok": true
+   }
+  ],
+  "ok": true,
+  "drifted": {
+   "strict_rejects": true,
+   "tolerant_calls": [
+    [
+     null,
+     "get_weather",
+     "{\"city\": \"Paris\"}"
+    ],
+    [
+     "clock",
+     "get_time",
+     "{\"timezone\": \"Europe/Paris\"}"
+    ]
+   ],
+   "ok": true
+  },
+  "stream_merge": {
+   "fragments": [
+    [
+     "get_weather",
+     "{\"city\": \"Tokyo\"}"
+    ],
+    [
+     "get_time",
+     "{\"timezone\": \"Asia/Tokyo\"}"
+    ]
+   ],
+   "ok": true
+  }
+ },
+ "parity_1017": {
+  "golden_1017": {
+   "n": 5,
+   "pass": 5,
+   "fail": [],
+   "ok": true
+  },
+  "tokenize_equals_old_Tok_encode": "40/40",
+  "text_1017_eq_1214": "40/40",
+  "text_diff": [],
+  "ok": true
+ },
+ "smoke_tokens": {
+  "n": 40,
+  "identical": 36,
+  "differ": [
+   {
+    "id": "s19_special_token_literal",
+    "mode": "chat",
+    "n_1214": 48,
+    "n_literal": 42,
+    "control_ids_only_in_literal": [
+     128821,
+     128825
+    ]
+   },
+   {
+    "id": "s19_special_token_literal",
+    "mode": "thinking",
+    "n_1214": 74,
+    "n_literal": 68,
+    "control_ids_only_in_literal": [
+     128822,
+     128825
+    ]
+   },
+   {
+    "id": "s20_grounding_literal",
+    "mode": "chat",
+    "n_1214": 50,
+    "n_literal": 36,
+    "control_ids_only_in_literal": [
+     10,
+     11,
+     223,
+     129275,
+     129276,
+     129277,
+     129278
+    ]
+   },
+   {
+    "id": "s20_grounding_literal",
+    "mode": "thinking",
+    "n_1214": 76,
+    "n_literal": 62,
+    "control_ids_only_in_literal": [
+     10,
+     11,
+     129275,
+     129276,
+     129277,
+     129278
+    ]
+   }
+  ]
+ },
+ "cpp_encoder": {
+  "binary": "~/deepseek-v4.1-flash-reap-thor/cuda/build/gate_encoding_v41",
+  "rc": 0,
+  "out": [
+   "[vector 1 thinking]   2476 bytes byte-exact, 0 image(s) -> PASS",
+   "[vector 2 chat    ]    294 bytes byte-exact, 0 image(s) -> PASS",
+   "[vector 3 chat    ]   2481 bytes byte-exact, 0 image(s) -> PASS",
+   "[vector 4 chat    ]    574 bytes byte-exact, 0 image(s) -> PASS",
+   "[vector 5 thinking]    408 bytes byte-exact, 2 image(s) -> PASS",
+   "[parse tool-call output strict + round-trip] -> PASS",
+   "[reference fuzz 40 cases] 40 byte-exact -> PASS",
+   "7 pass, 0 fail"
+  ]
+ },
+ "jinja": {
+  "ckpt_1214": {
+   "identical": "40/40",
+   "diff": [],
+   "n_diff": 0
+  },
+  "gguf_ours": {
+   "identical": "12/40",
+   "diff": [
+    {
+     "id": "s01_chat",
+     "mode": "thinking",
+     "at": 23,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the va",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What is the capital of Australia? Answer in one senten"
+    },
+    {
+     "id": "s02_chat",
+     "mode": "chat",
+     "at": 21,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>You are a concise assistant. Answer in at most thr",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c>You are a concise assistant. Answer in at most three sentenc"
+    },
+    {
+     "id": "s02_chat",
+     "mode": "thinking",
+     "at": 21,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the ",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c>You are a concise assistant. Answer in at most three sentenc"
+    },
+    {
+     "id": "s03_chat",
+     "mode": "thinking",
+     "at": 23,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the va",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Write a haiku about a lighthouse in winter.<\uff5cAssistant"
+    },
+    {
+     "id": "s04_chat",
+     "mode": "thinking",
+     "at": 23,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the va",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Translate into French: 'The library opens at nine tomo"
+    },
+    {
+     "id": "s05_chat",
+     "mode": "thinking",
+     "at": 23,
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the va",
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>I have 3 apples and buy 2 bags of 6 apples each. I eat"
+    }
+   ],
+   "n_diff": 28
+  }
+ },
+ "verdict": "PASS",
+ "counts": {
+  "golden_ckpt": "5/5",
+  "golden_ours": "5/5",
+  "parallel_rt_cases": "2/2",
+  "parallel_drifted": true,
+  "stream_merge": true,
+  "golden_1017": "5/5",
+  "smoke_tokens_identical": "36/40"
+ }
+}

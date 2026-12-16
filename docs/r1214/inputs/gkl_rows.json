@@ -1,0 +1,324 @@
+{
+ "gate": "G-KL (registered): ~16 held-out rows of the S1 held-out set, teacher-forced, student vs the 1214 teacher from the same pass (s1/s03_x1214/teacher)",
+ "corpus": "~/models/v41-work/1214/s1/corpus_x1214",
+ "corpus_tokens_sha256": "6726d7d3ee0c81b55b7e5d96f178374f36048fdc72723a3e1258096810ec090d",
+ "n_rows": 15,
+ "mix": {
+  "s1_toolcall": 11,
+  "s1_multilingual": 3,
+  "s1_knowledge": 1,
+  "s1_longsession": 0
+ },
+ "notes": [
+  "every row is heldout in rows.jsonl (never calibrates); 11 toolcall incl. 2 rows with 3 parallel-call docs and 1 real SWE code-agent row",
+  "s1_general has no held-out row (4 rows; every-10th rule) and the old-family buckets (incl. code/math) have none either, so the set has no general-text or math row; code is covered by the SWE-rebench rows 91 and 152",
+  "row 152 is scored on positions [0, 16384) only; all others whole (<= 8,192 tokens)",
+  "not selected: rows 70 (2,953 tok), 120, 168 (1,313 tok) - small/redundant toolcall rows"
+ ],
+ "rows": [
+  {
+   "row": 6,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 45957,
+   "length": 7368,
+   "score_positions": [
+    0,
+    7368
+   ],
+   "score_tokens": 7368,
+   "parallel_docs": 0,
+   "tool_calls": 3,
+   "sources": {
+    "nemo2_tool": 1,
+    "nemo2_agent": 1
+   },
+   "why": "toolcall slice (stratum 0): nemo2 tool + agent, 3 calls"
+  },
+  {
+   "row": 26,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": false,
+   "offset": 197155,
+   "length": 8115,
+   "score_positions": [
+    0,
+    8115
+   ],
+   "score_tokens": 8115,
+   "parallel_docs": 0,
+   "tool_calls": 5,
+   "sources": {
+    "nemo2_agent": 1,
+    "nemo2_tool": 1
+   },
+   "why": "toolcall every-10th held-out row: nemo2 agent + tool, 5 calls"
+  },
+  {
+   "row": 28,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 213462,
+   "length": 5499,
+   "score_positions": [
+    0,
+    5499
+   ],
+   "score_tokens": 5499,
+   "parallel_docs": 0,
+   "tool_calls": 2,
+   "sources": {
+    "nemo2_search": 1,
+    "nemo1_tool": 1
+   },
+   "why": "toolcall slice: web-search trajectory (nemo2_search) + nemo1 tool"
+  },
+  {
+   "row": 48,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 480258,
+   "length": 6186,
+   "score_positions": [
+    0,
+    6186
+   ],
+   "score_tokens": 6186,
+   "parallel_docs": 1,
+   "tool_calls": 2,
+   "sources": {
+    "nemo2_tool": 1
+   },
+   "why": "PARALLEL-CALL doc (slice): one assistant turn with several invokes in one DSML calls block"
+  },
+  {
+   "row": 51,
+   "bucket": "s1_multilingual",
+   "family": "s1",
+   "slice": false,
+   "offset": 501723,
+   "length": 8192,
+   "score_positions": [
+    0,
+    8192
+   ],
+   "score_tokens": 8192,
+   "parallel_docs": 0,
+   "tool_calls": 0,
+   "sources": {
+    "aya": 7,
+    "fw2_por_Latn": 1,
+    "fw2_ita_Latn": 1,
+    "fw2_ben_Beng": 1,
+    "fw2_cmn_Hani": 2,
+    "fw2_jpn_Jpan": 1
+   },
+   "why": "multilingual: aya chats (zh/ta/vi) + fineweb-2 pt/it/bn/zh/ja text"
+  },
+  {
+   "row": 55,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": false,
+   "offset": 530810,
+   "length": 5876,
+   "score_positions": [
+    0,
+    5876
+   ],
+   "score_tokens": 5876,
+   "parallel_docs": 0,
+   "tool_calls": 3,
+   "sources": {
+    "nemo1_agent": 1,
+    "nemo2_tool": 1
+   },
+   "why": "toolcall every-10th: nemo1 agent + nemo2 tool"
+  },
+  {
+   "row": 81,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": false,
+   "offset": 714328,
+   "length": 3623,
+   "score_positions": [
+    0,
+    3623
+   ],
+   "score_tokens": 3623,
+   "parallel_docs": 0,
+   "tool_calls": 2,
+   "sources": {
+    "nemo1_tool": 1
+   },
+   "why": "toolcall every-10th: nemo1 tool (Qwen3 generator, different DSML argument style)"
+  },
+  {
+   "row": 91,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 842276,
+   "length": 6951,
+   "score_positions": [
+    0,
+    6951
+   ],
+   "score_tokens": 6951,
+   "parallel_docs": 0,
+   "tool_calls": 1,
+   "sources": {
+    "swe_rebench": 1
+   },
+   "why": "CODE: real SWE-rebench OpenHands run (slice, prefix-fit 8k) - code-agent tool calls"
+  },
+  {
+   "row": 103,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 929447,
+   "length": 6083,
+   "score_positions": [
+    0,
+    6083
+   ],
+   "score_tokens": 6083,
+   "parallel_docs": 0,
+   "tool_calls": 5,
+   "sources": {
+    "nemo2_agent": 1,
+    "nemo2_tool": 1
+   },
+   "why": "toolcall slice: nemo2 agent + tool, 5 calls"
+  },
+  {
+   "row": 113,
+   "bucket": "s1_multilingual",
+   "family": "s1",
+   "slice": false,
+   "offset": 1008817,
+   "length": 8192,
+   "score_positions": [
+    0,
+    8192
+   ],
+   "score_tokens": 8192,
+   "parallel_docs": 0,
+   "tool_calls": 0,
+   "sources": {
+    "aya": 24,
+    "fw2_cmn_Hani": 3,
+    "fw2_kor_Hang": 2,
+    "fw2_jpn_Jpan": 2,
+    "fw2_rus_Cyrl": 1,
+    "fw2_ita_Latn": 1
+   },
+   "why": "multilingual: aya chats (ga/ja/ary/so/ms/zh) + fineweb-2 zh/ko/ja/ru/it"
+  },
+  {
+   "row": 127,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 1161595,
+   "length": 7871,
+   "score_positions": [
+    0,
+    7871
+   ],
+   "score_tokens": 7871,
+   "parallel_docs": 2,
+   "tool_calls": 6,
+   "sources": {
+    "nemo2_agent": 2
+   },
+   "why": "PARALLEL-CALL docs x2 (slice, nemo2 agent, 6 calls)"
+  },
+  {
+   "row": 144,
+   "bucket": "s1_knowledge",
+   "family": "s1",
+   "slice": false,
+   "offset": 1282944,
+   "length": 8059,
+   "score_positions": [
+    0,
+    8059
+   ],
+   "score_tokens": 8059,
+   "parallel_docs": 0,
+   "tool_calls": 0,
+   "sources": {
+    "mintaka": 25,
+    "fineweb_edu": 6
+   },
+   "why": "knowledge: Mintaka QA chats in 8 languages (answer-span flags) + fineweb-edu"
+  },
+  {
+   "row": 146,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": true,
+   "offset": 1299195,
+   "length": 7007,
+   "score_positions": [
+    0,
+    7007
+   ],
+   "score_tokens": 7007,
+   "parallel_docs": 0,
+   "tool_calls": 5,
+   "sources": {
+    "nemo2_search": 1,
+    "nemo1_tool": 1
+   },
+   "why": "toolcall slice: nemo2 search + nemo1 tool, 5 calls"
+  },
+  {
+   "row": 147,
+   "bucket": "s1_toolcall",
+   "family": "s1",
+   "slice": false,
+   "offset": 1306202,
+   "length": 6908,
+   "score_positions": [
+    0,
+    6908
+   ],
+   "score_tokens": 6908,
+   "parallel_docs": 0,
+   "tool_calls": 4,
+   "sources": {
+    "nemo2_search": 1
+   },
+   "why": "toolcall every-10th: nemo2 search, 4 calls"
+  },
+  {
+   "row": 170,
+   "bucket": "s1_multilingual",
+   "family": "s1",
+   "slice": false,
+   "offset": 1502559,
+   "length": 8192,
+   "score_positions": [
+    0,
+    8192
+   ],
+   "score_tokens": 8192,
+   "parallel_docs": 0,
+   "tool_calls": 0,
+   "sources": {
+    "aya": 4,
+    "fw2_cmn_Hani": 1
+   },
+   "why": "multilingual: aya (zh/si) + fineweb-2 zh"
+  }
+ ],
+ "amended": "2026-12-14 12:2x builder, before any data: row 152 (43,045-token long-session row) dropped: the v1.1 scorer scores whole rows at --seqmax 16384, so it cannot score this row; 15 rows remain (~16 registered)."
+}

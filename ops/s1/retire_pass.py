@@ -68,6 +68,10 @@ def main():
     bank = D / "bank"
     if not all_held and any(bank.glob("L*.npz")):
         out = WORK / "s1" / "bank"
+        # 1214 SHIP: a mixed-family corpus (manifest `families`, ops/r1214/corpus_x1214.py) merges into its own
+        # bank_<tag>; ops/r1214/split_bank.py then writes the s03 + s1 banks the solver reads. 1017 corpora: unchanged.
+        if "families" in json.load(open(C / "manifest.json")):
+            out = WORK / "s1" / f"bank_{tag}"
         out.mkdir(exist_ok=True)
         mj = out / "merged.json"
         merged = json.load(open(mj)) if mj.exists() else {"passes": []}

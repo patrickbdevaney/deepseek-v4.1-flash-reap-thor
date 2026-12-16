@@ -4,6 +4,8 @@
 #   systemd-run --user --unit=v41-gguf-validate --working-directory=REPO \
 #     -p StandardOutput=append:ops/logs/gguf_validate.log -p StandardError=append:ops/logs/gguf_validate.log \
 #     bash ops/gguf/validate.sh <model.gguf (first shard)> [CTRL=U312g]
+# 1214: export V41_WORK=$W/1214 V41_GGUF_VAL_PANELS=<1214 panels> V41_GGUF_VAL_AB=<G-KL metrics root> V41_ENGRAM_DIR=$W/1214/engram_rows
+#       (exported variables reach validate.py through gpuq and the CPU scope)
 set -uo pipefail
 cd ~/deepseek-v4.1-flash-reap-thor
 GGUF=$1; CTRL=${2:-U312g}

@@ -1,0 +1,380 @@
+{
+ "verdict": "PASS",
+ "n": 20,
+ "n_ok": 20,
+ "loops": 0,
+ "parallel_max_calls": 3,
+ "base": "http://127.0.0.1:8014",
+ "model": "DeepSeek-V4.1-Flash-1214-U312",
+ "ts": "2026-12-15T11:16:11-0500",
+ "rows": [
+  {
+   "id": "s01_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 1.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 34,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "The capital of Australia is Canberra.",
+   "ok": true
+  },
+  {
+   "id": "s02_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 5.2,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 140,
+   "expect_info": {},
+   "content_tail": "wavelengths are scattered more strongly by atmospheric molecules than longer red wavelengths. This scattering sends blue light toward our eyes from all directions, making the sky appear blue. Violet light is also scattered, but our eyes are less sensitive to it and atmospheric absorption reduces it.",
+   "ok": true
+  },
+  {
+   "id": "s03_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 60.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s04_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 5.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 170,
+   "expect_info": {},
+   "content_tail": "La biblioth\u00e8que ouvre \u00e0 neuf heures demain matin.",
+   "ok": true
+  },
+  {
+   "id": "s05_chat",
+   "category": "chat",
+   "http": 200,
+   "seconds": 5.2,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 175,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "Start with 3 apples, then add 2 bags of 6 apples each, and subtract the 4 you ate:\n\n\\[\n3 + (2 \\times 6) - 4 = 3 + 12 - 4 = 11\n\\]\n\nYou have **11 apples**.",
+   "ok": true
+  },
+  {
+   "id": "s06_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 14.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 465,
+   "expect_info": {},
+   "content_tail": "turn True if s is a palindrome, ignoring case and non-alphanumeric characters.\n\n    >>> is_palindrome(\"A man, a plan, a canal: Panama\")\n    True\n    >>> is_palindrome(\"hello world\")\n    False\n    \"\"\"\n    filtered = [ch.casefold() for ch in s if ch.isalnum()]\n    return filtered == filtered[::-1]\n```",
+   "ok": true
+  },
+  {
+   "id": "s07_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 64.8,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s08_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 50.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 1574,
+   "expect_info": {},
+   "content_tail": "_amount DESC;\n```\n\nFor Oracle, use `FETCH FIRST 3 ROWS ONLY` instead of `LIMIT 3`.\n\nNote: If multiple customers tie for third place, `LIMIT 3`/`TOP 3` may return an arbitrary subset of the tied customers. To include all customers tied at rank 3, use a ranked CTE with `RANK()` and filter `rank <= 3`.",
+   "ok": true
+  },
+  {
+   "id": "s09_code",
+   "category": "code",
+   "http": 200,
+   "seconds": 39.9,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s10_tool_single",
+   "category": "tool_single",
+   "http": 200,
+   "seconds": 5.0,
+   "finish": "tool_calls",
+   "n_calls": 1,
+   "calls": [
+    [
+     "get_weather",
+     {
+      "city": "Paris",
+      "unit": "celsius"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 73,
+   "expect_info": {
+    "max_calls": true,
+    "names": true
+   },
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s11_tool_parallel",
+   "category": "tool_parallel",
+   "http": 200,
+   "seconds": 10.6,
+   "finish": "tool_calls",
+   "n_calls": 3,
+   "calls": [
+    [
+     "get_weather",
+     {
+      "city": "Tokyo",
+      "unit": "celsius"
+     }
+    ],
+    [
+     "get_weather",
+     {
+      "city": "Oslo",
+      "unit": "celsius"
+     }
+    ],
+    [
+     "get_time",
+     {
+      "timezone": "Asia/Tokyo"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 246,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s12_tool_parallel",
+   "category": "tool_parallel",
+   "http": 200,
+   "seconds": 7.8,
+   "finish": "tool_calls",
+   "n_calls": 2,
+   "calls": [
+    [
+     "web_search",
+     {
+      "query": "latest stable Linux kernel version",
+      "max_results": 5
+     }
+    ],
+    [
+     "calculator",
+     {
+      "expression": "1234 * 5678"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 140,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s13_tool_result_followup",
+   "category": "tool_result_followup",
+   "http": 200,
+   "seconds": 2.7,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 60,
+   "expect_info": {
+    "contains": true,
+    "max_calls": true
+   },
+   "content_tail": "Here's the current weather:\n\n- **Paris:** 14\u00b0C, cloudy\n- **Rome:** 21\u00b0C, sunny\n\nRome is noticeably warmer and sunnier than Paris right now. Let me know if you'd like the temperatures in Fahrenheit or a forecast for either city!",
+   "ok": true
+  },
+  {
+   "id": "s14_tool_none_needed",
+   "category": "tool_none_needed",
+   "http": 200,
+   "seconds": 1.3,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 25,
+   "expect_info": {
+    "max_calls": true
+   },
+   "content_tail": "2 + 2 = 4.",
+   "ok": true
+  },
+  {
+   "id": "s15_tool_file",
+   "category": "tool_file",
+   "http": 200,
+   "seconds": 3.0,
+   "finish": "tool_calls",
+   "n_calls": 1,
+   "calls": [
+    [
+     "read_file",
+     {
+      "path": "README.md"
+     }
+    ]
+   ],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 62,
+   "expect_info": {
+    "names": true
+   },
+   "content_tail": "",
+   "ok": true
+  },
+  {
+   "id": "s16_multiturn",
+   "category": "multiturn",
+   "http": 200,
+   "seconds": 2.2,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 58,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "Your name is Ada, and you like sailing.",
+   "ok": true
+  },
+  {
+   "id": "s17_multilingual",
+   "category": "multilingual",
+   "http": 200,
+   "seconds": 6.4,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 173,
+   "expect_info": {},
+   "content_tail": "\u5149\u5408\u4f5c\u7528\u662f\u690d\u7269\u548c\u85fb\u7c7b\u7b49\u751f\u7269\u5229\u7528\u9633\u5149\u80fd\u91cf\uff0c\u5c06\u4e8c\u6c27\u5316\u78b3\u548c\u6c34\u8f6c\u5316\u4e3a\u8461\u8404\u7cd6\u7b49\u6709\u673a\u7269\u5e76\u91ca\u653e\u6c27\u6c14\u7684\u8fc7\u7a0b\u3002\u8fd9\u4e00\u8fc7\u7a0b\u53d1\u751f\u5728\u53f6\u7eff\u4f53\u4e2d\uff0c\u53f6\u7eff\u7d20\u5438\u6536\u5149\u80fd\u9a71\u52a8\u5316\u5b66\u53cd\u5e94\uff0c\u628a\u65e0\u673a\u7269\u53d8\u6210\u751f\u547d\u6240\u9700\u7684\u80fd\u91cf\u6765\u6e90\u3002\u5149\u5408\u4f5c\u7528\u4e0d\u4ec5\u4e3a\u690d\u7269\u81ea\u8eab\u63d0\u4f9b\u517b\u5206\uff0c\u4e5f\u4e3a\u5730\u7403\u4e0a\u7684\u52a8\u7269\u548c\u4eba\u7c7b\u63d0\u4f9b\u4e86\u98df\u7269\u4e0e\u6c27\u6c14\uff0c\u662f\u7ef4\u6301\u751f\u547d\u548c\u751f\u6001\u7cfb\u7edf\u8fd0\u8f6c\u7684\u57fa\u7840\u3002",
+   "ok": true
+  },
+  {
+   "id": "s18_reasoning",
+   "category": "reasoning",
+   "http": 200,
+   "seconds": 5.5,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 191,
+   "expect_info": {
+    "contains": true
+   },
+   "content_tail": "The ball costs **$0.05 (5 cents)**.\n\nLet the ball cost \\(x\\). Then the bat costs \\(x + 1.00\\), and:\n\n\\[\nx + (x + 1.00) = 1.10\n\\]\n\n\\[\n2x = 0.10\n\\]\n\n\\[\nx = 0.05\n\\]\n\nSo the bat costs $1.05 and the ball costs $0.05, totaling $1.10.",
+   "ok": true
+  },
+  {
+   "id": "s19_special_token_literal",
+   "category": "special_token_literal",
+   "http": 200,
+   "seconds": 64.4,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": ", ",
+   "ok": true
+  },
+  {
+   "id": "s20_grounding_literal",
+   "category": "grounding_literal",
+   "http": 200,
+   "seconds": 66.9,
+   "finish": "stop",
+   "n_calls": 0,
+   "calls": [],
+   "bad_args": [],
+   "loop": false,
+   "completion_tokens": 2048,
+   "expect_info": {},
+   "content_tail": "",
+   "ok": true
+  }
+ ]
+}

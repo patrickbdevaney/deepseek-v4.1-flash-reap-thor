@@ -71,6 +71,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import struct
 import sys
@@ -81,8 +82,9 @@ HOME = Path.home()
 REPO = HOME / "deepseek-v4.1-flash-reap-thor"
 FORK = REPO / "llamacpp" / "fork-pub"
 D2_DIR = REPO / "cuda" / "tools" / "d2"
-DEF_W = HOME / "models/v41-work/thor/KU312"
-DEF_O = HOME / "models/v41-work/thor/overlay_nvfp4_gptq"
+# 1214 SHIP: T2G_WORK / T2G_OVERLAY / T2G_DONOR select another build (defaults = the 1017 KU312 + GPTQ overlay + donor)
+DEF_W = Path(os.environ.get("T2G_WORK", str(HOME / "models/v41-work/thor/KU312")))
+DEF_O = Path(os.environ.get("T2G_OVERLAY", str(HOME / "models/v41-work/thor/overlay_nvfp4_gptq")))
 EXPECT_GIB = 97.6          # FP9_MAPPING_CHECK.md "text GGUF total"
 EXPECT_TOL = 0.01          # 1% (the doc's 97.6 is itself rounded / partly estimated)
 ALIGN = 32                 # GGUF default data alignment
@@ -506,10 +508,10 @@ def read_st_rows(path: Path, name: str, r0: int, nr: int | None):
 # ops/gguf/kv_donor.py (vocab-only run of the fork converter on the base config). Copied verbatim except the keys
 # below, which write_gguf sets itself. Engram rows need no KV (LLAMA_ENGRAM_ROWFILE_DIR at load); MTP is not written,
 # and the donor carries no nextn key (block_count 40), so no nextn override is needed.
-DONOR = HOME / "models/v41-work/gguf/kv_donor.gguf"
+DONOR = Path(os.environ.get("T2G_DONOR", str(HOME / "models/v41-work/gguf/kv_donor.gguf")))
 DONOR_SKIP = {"GGUF.version", "GGUF.tensor_count", "GGUF.kv_count", "general.architecture",
               "general.file_type", "deepseek41.expert_count"}
-SOURCE_REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+SOURCE_REVISION = os.environ.get("V41_REV", "1bae0e1088993b9b82de08f59de5be5a34e42170")   # fallback only: thor.json wins
 
 
 def copy_donor_kv(w, gguf, path: Path) -> int:

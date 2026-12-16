@@ -41,12 +41,13 @@ from ops.lib import env, ggml_quants as G, st_io  # noqa: E402
 W = env.WORK
 LV = Path(os.environ.get("V41_LEVER1_ROOT", W / "lever1"))
 RUN = LV / "run"
-RTN = W / "thor" / "overlay_nvfp4"
-OUT = W / "thor" / "overlay_nvfp4_gptq"
+# 1214 SHIP: V41_LEVER1_RTN / V41_LEVER1_OUT (the 1214 sweep keeps both overlays inside the build dir); defaults = 1017
+RTN = Path(os.environ.get("V41_LEVER1_RTN", str(W / "thor" / "overlay_nvfp4")))
+OUT = Path(os.environ.get("V41_LEVER1_OUT", str(W / "thor" / "overlay_nvfp4_gptq")))
 N_LAYERS = 40
 DAMP = 0.01            # registered (plan doc)
 BLOCK = 128            # GPTQ lazy-batch block (columns)
-TEXT_BUCKETS = ("general", "agentic", "code", "multilingual", "math", "science")   # 6 x 8192 tok (NVMe floor)
+TEXT_BUCKETS = tuple(os.environ.get("V41_LEVER1_BUCKETS", "general,agentic,code,multilingual,math,science").split(","))  # 6 x 8192 tok
 L1_PANELS = ("old_confirm", "full_a", "full_b", "full_c", "full_d", "full_e", "dsml50k")
 E2M1 = np.array([0, .5, 1, 1.5, 2, 3, 4, 6], np.float32)
 MID = np.array([.25, .75, 1.25, 1.75, 2.5, 3.5, 5.0], np.float32)
@@ -73,7 +74,14 @@ def heldout_hashes() -> dict:
     hs = {}
     for p in L1_PANELS:
         d = W / "corpus" if p == "old_confirm" else W / "s1" / f"corpus_{p}"
+        if not (d / "rows.jsonl").exists():          # 1214: the 1017 panels are not under $V41_WORK
+            log(f"heldout check: {d} absent, skipped")
+            continue
         hs.update({k: f"{p}:{v}" for k, v in _row_hashes(d, lambda R, p=p: R.get("heldout") or p == "dsml50k").items()})
+    if os.environ.get("V41_LEVER1_HELDOUT_GLOB") == "1":   # 1214: every held-out row of every $V41_WORK/s1 corpus
+        for d in sorted((W / "s1").glob("corpus_*")):
+            if (d / "rows.jsonl").exists():
+                hs.update({k: f"{d.name}:{v}" for k, v in _row_hashes(d, lambda R: bool(R.get("heldout"))).items()})
     for d in sorted((W / "s1").glob("corpus_l1b_*")):
         hs.update({k: f"{d.name}:{v}" for k, v in _row_hashes(d, lambda R: True).items()})
     return hs
@@ -81,7 +89,8 @@ def heldout_hashes() -> dict:
 
 def cmd_prep(a):
     from ops.lib import replay, rowsets
-    rows, man = rowsets.load_rows(W / "corpus")
+    corpus = replay.s03mod().CORPUS                  # the corpus the replay reads (1017 default: $V41_WORK/corpus)
+    rows, man = rowsets.load_rows(corpus)
     rng = np.random.default_rng(a.seed)
     pick = []
     for b in TEXT_BUCKETS:
@@ -89,7 +98,7 @@ def cmd_prep(a):
         if not cand:
             raise SystemExit(f"no held-in text row in bucket {b}")
         pick.append(cand[int(rng.integers(len(cand)))])
-    tok = np.load(W / "corpus" / "tokens.npy", mmap_mode="r")
+    tok = np.load(corpus / "tokens.npy", mmap_mode="r")
     mine = {hashlib.sha256(np.ascontiguousarray(tok[R["offset"]:R["offset"] + R["length"]]).tobytes()).hexdigest(): R["row"]
             for R in pick}
     ho = heldout_hashes()
@@ -103,6 +112,7 @@ def cmd_prep(a):
         raise SystemExit(f"NVMe: {free / 2**30:.1f} GiB free, run needs {need / 2**30:.1f}: below the 60 GiB floor")
     LV.mkdir(parents=True, exist_ok=True)
     cfg = {"rows": sorted(R["row"] for R in pick), "buckets": {R["row"]: R["bucket"] for R in pick}, "tokens": T,
+           "corpus": str(corpus), "source_revision": env.REVISION,
            "seed": a.seed, "damp": DAMP, "block": BLOCK, "heldout_rows_checked": len(ho),
            "spec_hash": man.get("spec_hash") or man["tokens_sha256"], "ts": env.now()}
     env.atomic_json(LV / "config.json", cfg)

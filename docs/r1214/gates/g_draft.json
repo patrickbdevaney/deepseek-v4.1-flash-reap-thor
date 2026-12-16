@@ -1,0 +1,51 @@
+{
+ "gate": "G-DRAFT",
+ "rule": "acceptance (sum draft_n_accepted / sum draft_n over the 12 P2 prompts) >= 0.369 = 0.5 x 1017's 0.738; 1017 P2 method: 256 tokens, greedy, --spec-draft-n-max 3 --spec-draft-p-min 0.5, -c 16384 -np 1",
+ "file": "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf",
+ "target_layers": [
+  37,
+  38,
+  39
+ ],
+ "ts": "2026-12-16T14:07:38-0500",
+ "drafter_vs_1017": {
+  "same_tensors": true,
+  "n_ours": 78,
+  "n_ref": 78,
+  "tensor_diffs": [],
+  "keys_only_ours": [
+   "dflash.candidate.block_size",
+   "dflash.candidate.source_layer",
+   "dflash.candidate.topk_blocks"
+  ],
+  "keys_only_ref": [],
+  "verdict": "DIFFERENT"
+ },
+ "verdict": "PASS",
+ "accept_rate": 0.6711635750421585,
+ "draft_n": 2372,
+ "draft_accepted": 1592,
+ "errors": [],
+ "median_ratio": 1.1414358343949826,
+ "ratios": [
+  1.1206471981063177,
+  1.2753445928426508,
+  1.199894164388476,
+  1.2630174448798772,
+  1.1090572591546208,
+  1.0727377538273786,
+  1.0529427076209947,
+  1.0295244881619716,
+  1.024313751330556,
+  1.1622244706836475,
+  1.3948990811321904,
+  1.3051487883241217
+ ],
+ "identical_text": 11,
+ "mmproj_loaded": false,
+ "ref_1017": {
+  "accept_rate": 0.738,
+  "accepted": 1728,
+  "drafted": 2340
+ }
+}

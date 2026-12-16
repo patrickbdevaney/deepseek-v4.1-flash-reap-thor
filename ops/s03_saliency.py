@@ -757,7 +757,7 @@ def fetch_shard(L: int):
     if (env.SRC / name).exists():
         return
     from huggingface_hub import hf_hub_download
-    hf_hub_download("deepseek-ai/DeepSeek-V4.1-Flash-1017", name, revision=env.REVISION, local_dir=env.SRC)
+    hf_hub_download(env.BASE_REPO, name, revision=env.REVISION, local_dir=env.SRC)
 
 
 def status(a):

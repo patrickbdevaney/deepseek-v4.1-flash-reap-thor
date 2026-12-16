@@ -290,3 +290,84 @@ Logs (`ops/logs/s1/`):
   - the L1b eval set (≥2,000 tool-call turns);
   - chosen-K coverage, because K is an S2 decision;
   - any multilingual tool-call transcripts: no licence-clean zh tool-call set was found, so multilingual is text and chat only.
+
+## 7. 1214 corpus (2026-12-14): `$V41_WORK/s1/corpus_x1214`, V41_WORK=`~/models/v41-work/1214`
+
+The 1214 SHIP rebuilds the shipped U312g recipe on deepseek-ai/DeepSeek-V4.1-Flash-1214 @ 1589ebaa, with ONE teacher pass of at most 1,533,566 tokens. Both 1017 saliency banks (old s03 bank, 9 buckets; S1 bank, 5 buckets) are therefore fed by one 14-bucket corpus.
+
+**How it was built.** Builder: `ops/r1214/corpus_x1214.py --scale 0.60 --check-rebuild`, CPU only, 26 s per build. Summary: `$V41_WORK/s1/corpus_summary_x1214.json`. It has two families, recorded in `families` in the manifest and `family` in rows.jsonl:
+- **s1**: the S1 recipe of section 2, with buckets prefixed `s1_`.
+  - `build_corpus.py` is reused through `V41_SRC`/`V41_WORK`. `$V41_WORK/s1/dl` is a read-only symlink to the same Seagate `dl/`.
+  - Bucket targets are 0.60× the 1017 targets.
+  - At 0.60× the 127.5k multi-issue SWE session plus one composed session filled `s1_longsession` on their own, so one real SWE run (43,045 tokens) was added. It is the held-out long row, as in 1017.
+- **old**: whole rows of the 1017 s02 corpus `$W/corpus`, read-only. That is 7 rows of 8,192 tokens per bucket, and 1 longctx row of 58,789 tokens, evenly spaced over each pool. The vision rows keep their image spans and `valid=0` pad. Image paths point into `$W/corpus/images`.
+
+**Rendering under 1214.**
+- The 1214 `encoding.py` renders byte-identical prompt TEXT. What changed is tokenization: `encode_messages` returns a `_Prompt` that carries control-token spans, and `tokenize_prompt` gives control ids only inside those spans.
+- Under 1214, `Renderer.encode` tokenizes a `_Prompt` span-aware, with offsets. Every document's ids are asserted equal to `encoding.tokenize_prompt`. The 1017 path is unchanged: `build_corpus.py --only-slice` with the default env still reproduces `corpus_dsml50k` exactly.
+- Checks:
+  - 1214 official goldens: 5/5.
+  - Tokenizer: byte-identical to 1017.
+  - Strict DSML round trip: 0 failures.
+  - S1 chat documents: 0 of 752 get different ids from the 1017 whole-string encode.
+- **Old chat documents.** The s02 pools keep ids only, not messages, so each chat piece was checked two ways:
+  - A control-id grammar check: every control id must sit at a template position. Those positions are the only places where the 1214 ids can differ from the 1017 ids.
+  - Complete simple chat documents were parsed back, re-rendered by 1214 and compared id for id: **1,256 identical, 0 different**. The other 52 were skipped as parse-ambiguous.
+  - **28 pieces DO differ under 1214.** They are OpenCodeReasoning-2, agentic and math traces whose reasoning text contains a literal `<think>`. 1017 encoded it as the control token; 1214 encodes it as plain text. The 16 rows holding them were skipped, so every old row that was kept is the 1214 rendering. Raw-text and image documents are copied as-is: they have no template.
+
+**Parallel slice** (inside `s1_toolcall`):
+- Source: nemo tool and agent traces.
+- Merge rule: consecutive assistant tool-call turns with only tool results between them. A later call joins only if no argument leaf value appears in an earlier result of the group without already being in the context before the run, and it does not repeat an earlier call.
+- Folding: the turns become one assistant turn holding every invoke in one DSML calls block, followed by all the results in call order, then the next assistant turn.
+- 12 documents, 42,818 tokens:
+  - 9 in the calibration rows (28,761 tokens = 7.9% of the non-slice toolcall tokens; up to 4 invokes per turn);
+  - 3 in the held-out slice.
+- All 12 parse back with ≥2 invokes.
+- Caveat: the rule is lexical. A call that is logically gated (verify, then fetch the profile) but uses only user-given values counts as independent.
+
+**Held out** (never calibrates):
+- Every 10th row per bucket; for `s1_longsession`, the shortest row.
+- The whole DSML slice from hash stratum 0: 51,231 tokens, 9 rows, including 3 parallel-call documents.
+- Total: 19 rows, 157,883 tokens.
+- The old buckets have 7 rows each, so the every-10th rule holds none of them out.
+
+| bucket | tokens | rows | held-out tokens | tool calls | DSML-block tokens |
+|---|---:|---:|---:|---:|---:|
+| general | 57,344 | 7 | 0 | 0 | 0 |
+| multilingual | 57,344 | 7 | 0 | 0 | 0 |
+| agentic | 57,344 | 7 | 0 | 0 | 0 |
+| code | 57,344 | 7 | 0 | 0 | 0 |
+| vision | 57,344 | 7 | 0 | 0 | 0 |
+| math | 57,344 | 7 | 0 | 0 | 0 |
+| science | 57,344 | 7 | 0 | 0 | 0 |
+| finance | 57,344 | 7 | 0 | 0 | 0 |
+| longctx | 58,789 | 1 | 0 | 0 | 0 |
+| s1_toolcall | 412,601 | 68 | 82,203 (incl. slice 51,231) | 258 | 17,867 |
+| s1_multilingual | 244,752 | 30 | 24,576 | 0 | 0 |
+| s1_longsession | 224,853 | 3 | 43,045 | 270 | 40,142 |
+| s1_knowledge | 90,723 | 12 | 8,059 | 0 | 0 |
+| s1_general | 30,420 | 4 | 0 | 0 | 0 |
+| **total** | **1,520,890** | **174** | **157,883** | **528** | **58,009** |
+
+- Family totals: old 517,541 tokens, s1 1,003,349 tokens.
+- Calibration tokens (not held out): 1,363,007.
+- DSML: tool-calling documents are 41.9% of tokens; DSML call blocks are 3.8%; there are 4,966 `｜DSML｜` tokens and 38,243 decision tokens.
+- Deterministic: a second build is byte-identical in every file (`rebuild_check.json`).
+
+**After the pass.**
+1. `ops/s1/retire_pass.py x1214` merges into `$V41_WORK/s1/bank_x1214`, because the manifest has `families`; 1017 corpora still merge into `s1/bank`. It keeps `teacher/` and `routing/`.
+2. `ops/r1214/split_bank.py` writes `$V41_WORK/s03/bank` (9 old buckets) and `$V41_WORK/s1/bank` (5 S1 buckets, prefix dropped) plus `merged.json`, so `ops/s5/solver.py` reads them unchanged with `V41_WORK=$W/1214`.
+   - Keys that have a bucket axis are split exactly: `sum` / `sq` / `cnt` / `nrm` / `nsq` / `gat` / `gsq` / `x2g_in` / `x2g_mid`.
+   - All other keys are whole-pass values and are copied into both banks:
+     - The max keys are exact.
+     - `osum` / `x2_*` / `n_tok` are self-consistent per bank. `s5/quant.py` sums the two `n_tok`, so it double-counts the shrinkage n; this is noted in `split.json`.
+
+**Validation.** `ops/s1/validate_pass.py` now scores only positions whose next token is a valid text token; for all-text corpora this changes nothing. `ops/r1214/corpus_selftest.py` runs a synthetic 14-bucket pass through validate, retire and split: PASS.
+
+**G-KL rows.** `$W/1214/gates/gkl_rows.json` holds 16 held-out rows, 120,506 scored tokens:
+- 11 `s1_toolcall` rows, including 2 rows with the 3 parallel-call documents, and the real SWE code-agent row 91;
+- 3 `s1_multilingual` rows;
+- 1 `s1_knowledge` row;
+- the `s1_longsession` row 152, scored on positions [0, 16384) only.
+
+There is no general-text or math row, because neither family holds one out.

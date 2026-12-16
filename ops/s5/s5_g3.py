@@ -98,7 +98,7 @@ def score_row(name: str, ckpt: str, keep: str, r: int, C: dict, out: Path) -> No
             err.append(repr(e))
 
     th = threading.Thread(target=reader); th.start()
-    cmd = [os.environ.get("V41_BIN", str(REPO / "cuda" / "build" / "v41_decode")), "--ckpt", ckpt, "--keepset", keep, "--engram", str(W / "engram_rows"),
+    cmd = [os.environ.get("V41_BIN", str(REPO / "cuda" / "build" / "v41_decode")), "--ckpt", ckpt, "--keepset", keep, "--engram", os.environ.get("V41_ENGRAM_DIR", str(W / "engram_rows")),
            "--seqmax", "16384", "--ids", str(int(tok[0])), "--score", str(forced), "--score-out", str(fifo)]
     e = dict(os.environ, DSV4_NVFP4_OVERLAY=overlay_dir(), V41_SFX="0")
     if os.environ.get("V41_G3_NO_OVERLAY") == "1":         # diagnostic arm: bf16 dense weights (as the torch replay)

@@ -462,9 +462,136 @@ def engram_items(L: int) -> list[dict]:
         return []
     shard = env.SRC / s05().shard_name(47 + CFG["engram_layer_ids"].index(L))
     if not shard.exists():   # shards 47/48 may be symlinks onto the Seagate
+        alt = env.WORK / "engram_small" / shard.name    # 1214: shard deleted after its rowfile; small tensors kept here
+        if alt.exists():
+            rd = st_io.Reader(alt)
+            want = [f"layers.{L}.{t}" for t in ENGRAM_SMALL]
+            if sorted(rd.names()) != sorted(want):
+                raise SystemExit(f"{alt}: tensors {sorted(rd.names())} != {want}")
+            return [{"name": n, "dtype": rd.dtype(n), "data": np.asarray(rd.get(n))} for n in want]
         raise SystemExit(f"Engram shard {shard} is not readable (-> {shard.resolve()}): is the Seagate mounted?")
     rd = st_io.Reader(shard)
     return [{"name": n, "dtype": rd.dtype(n), "data": np.asarray(rd.get(n))} for n in rd.names() if ".engram.embed." not in n]
+
+
+# The small Engram tensors in the source shards' own order (== thor/A192 layer-01/14 order); engram_small copies made
+# by ops/r1214/engram_small.py (safetensors save_file) do not keep it, so the fallback above imposes it.
+ENGRAM_SMALL = ("engram.q_weight", "engram.k_weight", "engram.wkv.weight", "engram.wkv.scale")
+GATE_T = ("weight", "bias", "bias_vl")
+GLOBALS_LAYOUT = Path(__file__).resolve().parent / "r1214" / "thor_globals_layout.json"
+
+
+def thor_layer_parts(L: int, rd: st_io.Reader | None = None) -> tuple[list[tuple[str, str, np.ndarray]], dict]:
+    """Layer L of a Thor build, minus its routed experts, straight from source shard L+3 (+ the Engram small tensors):
+    -> (dense [(name, dtype, array)] in the order a thor/A192 layer file stores them with its gate rows removed,
+        {"weight"|"bias"|"bias_vl": (name, dtype, all 384 teacher rows)}).
+    Same tensors, bytes and order as dense_items() + engram_items() (the code that wrote A192), so an s5 build made
+    from it is byte-identical to one that copied A192's dense tensors. Only `layers.L.*` names are taken: the 1214
+    checkpoint stores vision block k in shard k+3 (stage_vision)."""
+    rd = rd or src_reader(L)
+    pre = f"layers.{L}."
+    gn = {f"{pre}ffn.gate.{t}": t for t in GATE_T}
+    dense, gate = [], {}
+    for n in sorted(rd.names(), key=rd.offset):
+        if not n.startswith(pre) or EXPERT.match(n):
+            continue
+        if n in gn:
+            gate[gn[n]] = (n, rd.dtype(n), rd.get(n))
+            continue
+        dense.append((n, rd.dtype(n), rd.get(n)))
+    if sorted(gate) != sorted(GATE_T):
+        raise SystemExit(f"L{L}: gate tensors {sorted(gate)} incomplete in {rd.path}")
+    dense += [(i["name"], i["dtype"], i["data"]) for i in engram_items(L)]
+    return dense, gate
+
+
+def vision_parts_dir() -> Path:
+    return Path(os.environ.get("V41_VISION_PARTS", env.WORK / "thor_parts" / "vision"))
+
+
+def stage_vision(L: int, dst: Path | None = None) -> int:
+    """Copy the non-`layers.` tensors of decoder shard L+3 (1214: vision.blocks.L) to dst/<shard> so `globals` can
+    assemble vision.safetensors after the decoder shard is deleted. -> tensor count (0 = nothing to stage)."""
+    rd = src_reader(L)
+    dst = Path(dst or vision_parts_dir())
+    items = [(n, rd.dtype(n), np.asarray(rd.get(n))) for n in sorted(rd.names(), key=rd.offset) if not n.startswith("layers.")]
+    out = dst / rd.path.name
+    if items:
+        dst.mkdir(parents=True, exist_ok=True)
+        st_io.write(out, items, metadata={"format": "thor-vision-part", "layer": str(L)})
+        r2 = st_io.Reader(out)
+        for n, _, a in items:
+            if not np.array_equal(np.asarray(r2.get(n)).view(np.uint8), np.ascontiguousarray(a).view(np.uint8)):
+                raise SystemExit(f"{out}: {n} read-back differs")
+    return len(items)
+
+
+def cmd_vision_part(a):
+    for L in a.layers:
+        n = stage_vision(L, Path(a.out) if a.out else None)
+        env.log(f"vision-part L{L}: {n} tensors", STAGE)
+
+
+def write_globals_layout(b: TF.Build, parts: Path | None = None) -> None:
+    """globals / vision / mtp-0..2 in the committed 1017 layout (ops/r1214/thor_globals_layout.json: names, dtypes,
+    shapes in the order write_globals() stored them in thor/A192), each tensor read by name through the source index
+    (so a checkpoint that moved tensors between shards still lands in the same files), falling back to the staged
+    vision parts for shards already deleted. Byte-identical to write_globals() on 1017."""
+    lay = json.load(open(GLOBALS_LAYOUT))["files"]
+    wm = json.load(open(env.SRC / "model.safetensors.index.json"))["weight_map"]
+    parts = Path(parts or vision_parts_dir())
+    readers: dict[str, st_io.Reader] = {}
+    part_rd = [st_io.Reader(p) for p in sorted(parts.glob("*.safetensors"))] if parts.exists() else []
+    want = {n for f in lay.values() for n, _, _ in f}
+    have = {n for n in wm if not n.startswith("layers.")}
+    if want != have:
+        raise SystemExit(f"source non-layer tensors differ from the layout: {sorted(want ^ have)[:8]}")
+    for fname, names in lay.items():
+        if b.has(fname):
+            continue
+        items = []
+        for n, dt, shape in names:
+            sh = env.SRC / wm[n]
+            rd = None
+            if sh.exists():
+                rd = readers.get(wm[n]) or readers.setdefault(wm[n], st_io.Reader(sh))
+            else:
+                rd = next((r for r in part_rd if n in r.h), None)
+            if rd is None:
+                raise SystemExit(f"{n}: {wm[n]} not on disk and not in {parts} (run vision-part for its layer)")
+            if rd.dtype(n) != dt or list(rd.h[n]["shape"]) != list(shape):
+                raise SystemExit(f"{n}: {rd.dtype(n)} {rd.h[n]['shape']} != layout {dt} {shape}")
+            items.append({"name": n, "dtype": dt, "data": np.asarray(rd.get(n))})
+        b.write_file(fname, items)
+        env.log(f"globals: {fname} {len(items)} tensors, {b.m['files'][fname]['bytes']:,} B sha {b.m['files'][fname]['sha256'][:16]}", STAGE)
+
+
+def engram_tables() -> dict:
+    """thor.json `engram_tables` exactly as finish_build() writes it (base repo, revision, shard names + pinned sha256)."""
+    S5 = s05()
+    shas = S5.tree_sha()
+    return {"base_repo": S5.BASE_REPO, "revision": env.REVISION,
+            "tables": [{"layer": L, "file": S5.shard_name(47 + i), "tensor": f"layers.{L}.engram.embed.weight",
+                        "scale": f"layers.{L}.engram.embed.scale", **shas[S5.shard_name(47 + i)]}
+                       for i, L in enumerate(CFG["engram_layer_ids"])]}
+
+
+def cmd_globals(a):
+    """`globals --out DIR`: a thor-v1 directory holding only globals/vision/mtp-0..2 + tokenizer + engram_tables /
+    source_revision, the stand-in for thor/A192 that s5_build links its globals from (S5_GLOBALS_DIR)."""
+    out = Path(a.out)
+    b = TF.Build(out, create=True, source_revision=env.REVISION, arm="globals")
+    write_globals_layout(b, Path(a.parts) if a.parts else None)
+    for f in ("tokenizer.json", "tokenizer_config.json"):
+        if not (out / f).exists():
+            shutil.copyfile(env.SRC / f, out / f)
+    b.m["engram_tables"] = engram_tables()
+    b.m["complete"] = True
+    b.save()
+    bad = b.verify()
+    if bad:
+        raise SystemExit(f"sha256 mismatch in {bad}")
+    env.log(f"globals {out}: " + ", ".join(f"{f} {r['sha256'][:12]}" for f, r in b.m["files"].items()), STAGE)
 
 
 def write_globals(b: TF.Build) -> None:
@@ -1124,16 +1251,17 @@ def make_room_for_b(need: int) -> None:
 
 def cmd_overlay(a):
     """FP8 dense Linears of every decoder layer -> NVFP4 (RTN), named by module path in the block."""
-    od = THOR / "overlay_nvfp4"
+    # 1214 SHIP: --overlay-out / --overlay-ledger (or V41_OVERLAY_OUT / V41_OVERLAY_LEDGER) and --layers; defaults = 1017
+    od = Path(a.overlay_out)
     od.mkdir(parents=True, exist_ok=True)
-    led = env.Ledger(env.LOGS / "s07_overlay_ledger.json")
-    for L in range(N_LAYERS):
+    led = env.Ledger(Path(a.overlay_ledger))
+    for L in (a.layers if a.layers else range(N_LAYERS)):
         if led.done(f"L{L}"):
             continue
         rd = src_reader(L)
         items = []
         for n in sorted(rd.names(), key=rd.offset):
-            if EXPERT.match(n) or not n.endswith(".weight") or rd.dtype(n) != "F8_E4M3":
+            if not n.startswith(f"layers.{L}.") or EXPERT.match(n) or not n.endswith(".weight") or rd.dtype(n) != "F8_E4M3":
                 continue
             w = rd.get(n).view(np.uint8)
             s = rd.get(n[:-len("weight")] + "scale")
@@ -1145,6 +1273,8 @@ def cmd_overlay(a):
         st_io.write(od / f"L{L:02d}.safetensors", items, metadata={"format": "thor-overlay-nvfp4", "layer": str(L)})
         led.finish(f"L{L}", tensors=len(items) // 3)
         env.log(f"overlay L{L}: {len(items) // 3} linears", STAGE)
+    if not all(led.done(f"L{L}") for L in range(N_LAYERS)):
+        return                                   # partial (--layers): overlay.json once every layer is done
     env.atomic_json(od / "overlay.json", {"format": "thor-overlay-nvfp4", "layers": N_LAYERS,
                                           "rule": "every F8_E4M3 *.weight of a decoder-layer shard except routed experts",
                                           "ts": env.now()})
@@ -1152,7 +1282,8 @@ def cmd_overlay(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["nvfp4", "plan", "thor", "thor-b", "thor-trellis", "overlay", "unit", "pool"])
+    ap.add_argument("cmd", choices=["nvfp4", "plan", "thor", "thor-b", "thor-trellis", "overlay", "unit", "pool",
+                                    "globals", "vision-part"])
     ap.add_argument("unit", nargs="?", choices=["embed", "layer"])
     ap.add_argument("--layer", type=int)
     ap.add_argument("--keepset", default=str(env.WORK / "s04" / "keepset.json"))
@@ -1175,12 +1306,20 @@ def main():
                     help="pool: where finished pool files move (symlinked back into thor/POOL384); 'none' keeps them on NVMe")
     ap.add_argument("--dry-run", action="store_true", help="pool: check inputs, allocation and disk, then stop")
     ap.add_argument("--stop-after-layer", type=int, help="pool: stop after this layer (resumable; for a timed window)")
+    ap.add_argument("--layers", type=int, nargs="*", help="overlay / vision-part: these layers only")
+    ap.add_argument("--overlay-out", default=os.environ.get("V41_OVERLAY_OUT", str(THOR / "overlay_nvfp4")))
+    ap.add_argument("--overlay-ledger", default=os.environ.get("V41_OVERLAY_LEDGER", str(env.LOGS / "s07_overlay_ledger.json")))
+    ap.add_argument("--out", help="globals: output directory; vision-part: staging directory (default V41_VISION_PARTS)")
+    ap.add_argument("--parts", help="globals: staged vision parts (default V41_VISION_PARTS or $V41_WORK/thor_parts/vision)")
     a = ap.parse_args()
+    if a.cmd == "globals" and not a.out:
+        ap.error("globals needs --out")
     OUT.mkdir(parents=True, exist_ok=True)
     if a.cmd == "thor-b" and a.keepset == str(env.WORK / "s04" / "keepset.json"):
         a.keepset = str(env.WORK / "s04" / "keepset_128.json")
     {"nvfp4": cmd_nvfp4, "plan": cmd_plan, "thor": cmd_thor, "thor-b": cmd_thor_b, "overlay": cmd_overlay,
-     "thor-trellis": lambda x: cmd_thor(x, trellis=True), "unit": unit, "pool": cmd_pool}[a.cmd](a)
+     "thor-trellis": lambda x: cmd_thor(x, trellis=True), "unit": unit, "pool": cmd_pool,
+     "globals": cmd_globals, "vision-part": cmd_vision_part}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -110,10 +110,39 @@ class Renderer:
         self.dsml_id = self.tok.token_to_id(E.dsml_token)
         self.eos = E.eos_token
         self.stats = Counter()
+        # 1214+ encoders (encoding.tokenize_prompt + _Prompt special spans): a rendered prompt is tokenized with control
+        # ids ONLY inside the template's control spans; literal special spellings in user/system/tool text become
+        # ordinary text (ops/lib/chatenc.py). 1017 has neither, and keeps the whole-string encode below unchanged.
+        self.spans = hasattr(E, "tokenize_prompt") and hasattr(E, "_Prompt")
 
     def encode(self, text: str):
+        if self.spans and isinstance(text, self.E._Prompt):
+            return self._encode_spans(text)
         enc = self.tok.encode(text, add_special_tokens=False)
         return enc.ids, enc.offsets
+
+    def _encode_spans(self, p):
+        """E.tokenize_prompt with character offsets (for the decision flags); asserted equal to the reference ids."""
+        from types import SimpleNamespace
+        be = self.tok
+        plain, special_ids = self.E._literal_tokenizer(be, be.get_vocab_size(with_added_tokens=False),
+                                                       len(be.get_added_tokens_decoder()))
+        ids, offs, cur = [], [], 0
+
+        def seg(a, b):
+            enc = plain.encode(str(p[a:b]), add_special_tokens=False)
+            ids.extend(enc.ids)
+            offs.extend((x + a, y + a) for x, y in enc.offsets)
+        for a, b in p.special_spans:
+            if a > cur:
+                seg(cur, a)
+            ids.append(special_ids[str(p[a:b])]); offs.append((a, b))
+            cur = b
+        if cur < len(p):
+            seg(cur, len(p))
+        ref = self.E.tokenize_prompt(p, SimpleNamespace(backend_tokenizer=be))
+        assert ids == ref, "span tokenization differs from encoding.tokenize_prompt"
+        return ids, offs
 
     def render(self, msgs, thinking: bool) -> str:
         return self.E.encode_messages(msgs, thinking_mode="thinking" if thinking else "chat",
@@ -220,6 +249,10 @@ class Renderer:
         if self.tok.decode(ids, skip_special_tokens=False) != p:
             return None, "decode(encode(prompt)) != prompt"
         used = msgs[:ends[best]]
+        if self.spans:   # how often the 1017 whole-string encode of the same prompt text would give other ids
+            self.stats["chat_docs_1214"] += 1
+            self.stats["chat_docs_ids_differ_vs_1017_encode"] += int(
+                self.tok.encode(str(p), add_special_tokens=False).ids != list(ids))
         n_calls = 0
         if tool:
             ok, n_calls, why = self.roundtrip(p, used, thinking)

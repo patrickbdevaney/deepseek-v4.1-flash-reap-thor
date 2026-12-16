@@ -1,0 +1,39 @@
+{
+ "gate": "G-SMOKE",
+ "verdict": "PASS",
+ "ar8k_tok_s": 24.075368936332705,
+ "ar8k_floor": 24.0,
+ "ar200k_tok_s": 22.415049321551056,
+ "ar200k_floor": 22.0,
+ "min_memavail_gib": {
+  "KU312g1214_c8k_ar": 10.130481719970703,
+  "KU312g1214_c8k_spec": 4.5965728759765625,
+  "KU312g1214_c200k_ar": 9.920963287353516
+ },
+ "mem_floor_gib": 3.0,
+ "deterministic": {
+  "ar8k": true,
+  "ar200k": true
+ },
+ "reported": {
+  "spec8k_tok_s": 32.07667893599511,
+  "spec8k_tok_per_verify": 2.7127659574468086,
+  "spec8k_acceptance": 0.5709219858156028,
+  "prefill8k_tok_s": 311.0259220054084
+ },
+ "ref_1017": {
+  "ar8k": 24.91,
+  "spec8k": 29.04,
+  "ar200k": 23.35,
+  "prefill8k": 581
+ },
+ "smoke": {
+  "verdict": "PASS",
+  "n": 20,
+  "n_ok": 20,
+  "loops": 0,
+  "parallel_max_calls": 3
+ },
+ "build": "~/models/v41-work/1214/thor/KU312",
+ "overlay": "~/models/v41-work/1214/thor/KU312/overlay_nvfp4_gptq"
+}

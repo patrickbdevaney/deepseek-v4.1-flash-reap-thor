@@ -5,11 +5,13 @@ on load, so these are the same shape; here both sides are normalised that way an
 Adds: exact n_bytes per tensor, and random 4 KiB content slices Hub vs source. Reads only; no GPU."""
 import json, os, random, sys, tempfile
 from pathlib import Path
-R = Path(__file__).resolve().parents[2]; W = Path.home() / "models" / "v41-work"
+R = Path(__file__).resolve().parents[2]; W = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
 sys.path.insert(0, str(R / "llamacpp" / "fork-pub" / "gguf-py"))
 import gguf  # noqa: E402
 from huggingface_hub import HfApi, HfFileSystem  # noqa: E402
-SRC = W / "gguf/full/DeepSeek-V4.1-Flash-1017-U312-GPTQ.gguf"; REL = W / "gguf/release_shards/release.json"
+# 1214 SHIP: V41_WORK / V41_GGUF_OUT (the unsplit source, as release_shards.py); defaults = the 1017 release
+SRC = Path(os.environ.get("V41_GGUF_OUT", str(Path.home() / "models/v41-work/gguf/full/DeepSeek-V4.1-Flash-1017-U312-GPTQ.gguf")))
+REL = W / "gguf/release_shards/release.json"
 rel = json.load(open(REL)); repo = rel["repo"]; fs = HfFileSystem(); info = HfApi().model_info(repo, files_metadata=True)
 hub = {s.rfilename: s for s in info.siblings}
 

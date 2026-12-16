@@ -297,7 +297,8 @@ class Inst:
         self.kappa = np.array([kap.get(n.split(":")[1]) if n.startswith("old:") and n.split(":")[1] in kap
                                else kap[KAPPA_MAP[n]] for n in names])
         self.byt = level_bytes()
-        err = json.load(open(WORK / "s07" / "alloc.json"))["errors"]
+        # 1214 SHIP: the per-layer quant-error proxy constants are the 1017 measurement (S5_ERR_JSON overrides)
+        err = json.load(open(os.environ.get("S5_ERR_JSON", WORK / "s07" / "alloc.json")))["errors"]
         pm = json.load(open(REPO / "ops/isobyte/out/qerr.json"))["summary"]["pooled_median"]
         eps = np.zeros((N_L, len(LEVELS)))
         for L in range(N_L):
@@ -316,21 +317,34 @@ class Inst:
         self.share = share
         # guards (SG2)
         sup = drift.super_expert_candidates(np.stack(fm))
-        cand = json.load(open(WORK / "s04" / "candidates.json"))["guards"]["super_expert_candidates"]
+        # 1214 SHIP (S5_NO_A192=1): no 1017 A192/s04 artefacts exist for a new checkpoint. Super-experts are pinned from
+        # this checkpoint's own banks (same drift.super_expert_candidates rule; on 1017 it matches s04's 76/77), the
+        # A192 keep-set is not forced and the A192-derived bucket caps are off (both shown non-binding at K=312 on 1017:
+        # caps change nothing, dropping kA moves 0.4% of level assignments, obj 0.3155 -> 0.3146).
+        self.no_a192 = os.environ.get("S5_NO_A192") == "1"
         self.pin = np.zeros((N_L, N_E), bool)
-        for L, es in cand.items():
-            self.pin[int(L), es] = True
+        if self.no_a192:
+            self.pin = sup.copy()
+        else:
+            cand = json.load(open(WORK / "s04" / "candidates.json"))["guards"]["super_expert_candidates"]
+            for L, es in cand.items():
+                self.pin[int(L), es] = True
         self.sup_new = int((sup & ~self.pin).sum())                  # reported; S1 fmax may add candidates
         self.forced = sup.copy()
-        pp = json.load(open(WORK / "s04" / "position_protect.json"))["protect"]
-        kA, _ = keepset.load(WORK / "s04" / "keepset.json")
+        pp = json.load(open(WORK / "s04" / "position_protect.json"))["protect"]   # 1214: from ops/drift_guard.py on its own pass
+        kA = None if self.no_a192 else keepset.load(WORK / "s04" / "keepset.json")[0]
         self.kA = kA
         for L in range(N_L):
             self.forced[L, [int(x) for x in pp.get(str(L), [])]] = True
-            self.forced[L, kA[str(L)]] = True
+            if kA is not None:
+                self.forced[L, kA[str(L)]] = True
             for b in ("toolcall", "multilingual"):
                 self.forced[L, np.argsort(-self.s1sum[L][b], kind="stable")[:32]] = True
         self.klo_all = np.where(np.arange(N_L) >= 30, 256, 192)
+        if self.no_a192:
+            self.capb = np.full(len(names), np.inf)
+            self.obj_a192 = float("nan")
+            return
         # A192's own prediction: its per-layer types on its keep-set
         al = json.load(open(WORK / "thor" / "A192" / "thor.json"))["alloc"]
         c = np.zeros(len(names))

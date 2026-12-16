@@ -1,0 +1,478 @@
+{
+ "gate": "G-GGUF",
+ "verdict": "PASS",
+ "rule": "ops/gguf validate PASS (kl vs the engine) AND the 20-prompt smoke PASS on llama-server AND template_match (rule b, coordinator decision 12-14 12:54: embedded template byte-exact offline on all 7 cases + the plain parallel case, AND llama-server token-identical to encode_messages + tokenize_prompt on the API-expressible cases = goldens 1, 2, 5 + the non-namespaced parallel round trip; goldens 3, 4 and the namespaced parallel case are a documented llama-server limitation) AND the turn terminator is a header eos/eot/eom id AND stop_ok (real generations stop at the terminator) -- amendment SPRINT_LOG dca4fa0",
+ "template_match": true,
+ "template_rule": "b",
+ "template": {
+  "n": 7,
+  "n_ok": 3,
+  "served_template_equal": true,
+  "rule_a": false,
+  "rule_b": true,
+  "offline_exact": "7/7",
+  "parallel_plain": [
+   {
+    "mode": "thinking",
+    "ok": true,
+    "cause": null,
+    "offline_template_equal": true,
+    "token_diff": null
+   },
+   {
+    "mode": "chat",
+    "ok": true,
+    "cause": null,
+    "offline_template_equal": true,
+    "token_diff": null
+   }
+  ],
+  "diff": [
+   {
+    "case": "golden_3",
+    "mode": "chat",
+    "cause": "server_message_conversion",
+    "error": null,
+    "text_diff": {
+     "at": 54,
+     "len_got": 2241,
+     "len_want": 2241,
+     "got": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>\u8be5\u52a9\u624b\u4e3aDeepSeek\uff0c\u7531\u6df1\u5ea6\u6c42\u7d22\u516c\u53f8\u521b\u9020\u3002\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question",
+     "want": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>\u8be5\u52a9\u624b\u4e3aDeepSeek\uff0c\u7531\u6df1\u5ea6\u6c42\u7d22\u516c\u53f8\u521b\u9020\u3002<\uff5clatest_reminder\uff5c>2026-02-21,\u661f\u671f\u516d,\u5e7f\u5dde,App,\u4e2d\u6587<\uff5cSystem\uff5c>CITATION FORMAT: \u3010{cursor_i"
+    },
+    "token_diff": {
+     "at": 15,
+     "n_got": 579,
+     "n_want": 579,
+     "got": [
+      1516,
+      17180,
+      1645,
+      4568,
+      2086,
+      9032,
+      478,
+      372,
+      27193,
+      271,
+      3476,
+      611,
+      3278,
+      304
+     ],
+     "want": [
+      1516,
+      17180,
+      1645,
+      4568,
+      2086,
+      9032,
+      320,
+      128828,
+      939,
+      24,
+      15,
+      3425,
+      15,
+      1602
+     ],
+     "got_text": [
+      "\u7531",
+      "\u6df1\u5ea6",
+      "\u6c42",
+      "\u7d22",
+      "\u516c\u53f8",
+      "\u521b\u9020",
+      "\u3002\n\n",
+      "##",
+      " Tools",
+      "\n\n",
+      "You",
+      " have",
+      " access",
+      " to"
+     ],
+     "want_text": [
+      "\u7531",
+      "\u6df1\u5ea6",
+      "\u6c42",
+      "\u7d22",
+      "\u516c\u53f8",
+      "\u521b\u9020",
+      "\u3002",
+      "<\uff5clatest_reminder\uff5c>",
+      "202",
+      "6",
+      "-",
+      "02",
+      "-",
+      "21"
+     ]
+    },
+    "offline_template_equal": true
+   },
+   {
+    "case": "golden_4",
+    "mode": "chat",
+    "cause": "server_message_conversion",
+    "error": null,
+    "text_diff": {
+     "at": 271,
+     "len_got": 296,
+     "len_want": 306,
+     "got": "\u666f\u70b9\u3002<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>\u4e16\u754c\u8457\u540d\u6e29\u6cc9\u6709\u54ea\u4e9b<\uff5cAssistant\uff5c></think>Search<\uff5cend\u2581of\u2581sentence\uff5c>",
+     "want": "\u666f\u70b9\u3002<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>\u4e16\u754c\u8457\u540d\u6e29\u6cc9\u6709\u54ea\u4e9b<\uff5cAssistant\uff5c></think><\uff5caction\uff5c>Search<\uff5cend\u2581of\u2581sentence\uff5c>"
+    },
+    "token_diff": {
+     "at": 98,
+     "n_got": 100,
+     "n_want": 101,
+     "got": [
+      3427,
+      22564,
+      57282,
+      23841,
+      128804,
+      128822,
+      12386,
+      1
+     ],
+     "want": [
+      3427,
+      22564,
+      57282,
+      23841,
+      128804,
+      128822,
+      128829,
+      12386,
+      1
+     ],
+     "got_text": [
+      "\u4e16\u754c",
+      "\u8457\u540d",
+      "\u6e29\u6cc9",
+      "\u6709\u54ea\u4e9b",
+      "<\uff5cAssistant\uff5c>",
+      "</think>",
+      "Search",
+      "<\uff5cend\u2581of\u2581sentence\uff5c>"
+     ],
+     "want_text": [
+      "\u4e16\u754c",
+      "\u8457\u540d",
+      "\u6e29\u6cc9",
+      "\u6709\u54ea\u4e9b",
+      "<\uff5cAssistant\uff5c>",
+      "</think>",
+      "<\uff5caction\uff5c>",
+      "Search",
+      "<\uff5cend\u2581of\u2581sentence\uff5c>"
+     ]
+    },
+    "offline_template_equal": true
+   },
+   {
+    "case": "parallel_rt",
+    "mode": "thinking",
+    "cause": "server_message_conversion",
+    "error": null,
+    "text_diff": {
+     "at": 1231,
+     "len_got": 2962,
+     "len_want": 2976,
+     "got": "ail\": {\"type\": \"object\"}}, \"required\": [\"city\"]}}\n{\"name\": \"get_time\", \"description\": \"Local time.\", \"parameters\": {\"type\": \"object\", \"prope",
+     "want": "ail\": {\"type\": \"object\"}}, \"required\": [\"city\"]}}\n{\"name\": \"clock::get_time\", \"description\": \"Local time.\", \"parameters\": {\"type\": \"object\","
+    },
+    "token_diff": {
+     "at": 294,
+     "n_got": 724,
+     "n_want": 728,
+     "got": [
+      13747,
+      30316,
+      24313,
+      2852,
+      3362,
+      582,
+      1133,
+      20035,
+      1760,
+      582,
+      20855,
+      3362,
+      582,
+      24049
+     ],
+     "want": [
+      13747,
+      30316,
+      24313,
+      2852,
+      3362,
+      582,
+      27747,
+      2366,
+      1133,
+      20035,
+      1760,
+      582,
+      20855,
+      3362
+     ],
+     "got_text": [
+      "\"]",
+      "}}\n",
+      "{\"",
+      "name",
+      "\":",
+      " \"",
+      "get",
+      "_time",
+      "\",",
+      " \"",
+      "description",
+      "\":",
+      " \"",
+      "Local"
+     ],
+     "want_text": [
+      "\"]",
+      "}}\n",
+      "{\"",
+      "name",
+      "\":",
+      " \"",
+      "clock",
+      "::",
+      "get",
+      "_time",
+      "\",",
+      " \"",
+      "description",
+      "\":"
+     ]
+    },
+    "offline_template_equal": true
+   },
+   {
+    "case": "parallel_rt",
+    "mode": "chat",
+    "cause": "server_message_conversion",
+    "error": null,
+    "text_diff": {
+     "at": 1140,
+     "len_got": 2793,
+     "len_want": 2807,
+     "got": "ail\": {\"type\": \"object\"}}, \"required\": [\"city\"]}}\n{\"name\": \"get_time\", \"description\": \"Local time.\", \"parameters\": {\"type\": \"object\", \"prope",
+     "want": "ail\": {\"type\": \"object\"}}, \"required\": [\"city\"]}}\n{\"name\": \"clock::get_time\", \"description\": \"Local time.\", \"parameters\": {\"type\": \"object\","
+    },
+    "token_diff": {
+     "at": 269,
+     "n_got": 682,
+     "n_want": 686,
+     "got": [
+      13747,
+      30316,
+      24313,
+      2852,
+      3362,
+      582,
+      1133,
+      20035,
+      1760,
+      582,
+      20855,
+      3362,
+      582,
+      24049
+     ],
+     "want": [
+      13747,
+      30316,
+      24313,
+      2852,
+      3362,
+      582,
+      27747,
+      2366,
+      1133,
+      20035,
+      1760,
+      582,
+      20855,
+      3362
+     ],
+     "got_text": [
+      "\"]",
+      "}}\n",
+      "{\"",
+      "name",
+      "\":",
+      " \"",
+      "get",
+      "_time",
+      "\",",
+      " \"",
+      "description",
+      "\":",
+      " \"",
+      "Local"
+     ],
+     "want_text": [
+      "\"]",
+      "}}\n",
+      "{\"",
+      "name",
+      "\":",
+      " \"",
+      "clock",
+      "::",
+      "get",
+      "_time",
+      "\",",
+      " \"",
+      "description",
+      "\":"
+     ]
+    },
+    "offline_template_equal": true
+   }
+  ],
+  "missing": false
+ },
+ "eos_ids": {
+  "eos_token_id": 1,
+  "eot_token_id": null,
+  "eom_token_id": null,
+  "bos_token_id": 0,
+  "add_bos_token": false,
+  "terminator": "<\uff5cend\u2581of\u2581sentence\uff5c>",
+  "terminator_id": 1,
+  "terminator_ok": true
+ },
+ "stop_ok": true,
+ "stop": [
+  {
+   "test": "completion_ids_chat",
+   "ok": true,
+   "stop_type": "eos",
+   "finish_reason": null,
+   "completion_tokens": null,
+   "max_tokens": null,
+   "role_token_in_text": false,
+   "error": null
+  },
+  {
+   "test": "chat_chat",
+   "ok": true,
+   "stop_type": null,
+   "finish_reason": "stop",
+   "completion_tokens": 6,
+   "max_tokens": 1024,
+   "role_token_in_text": false,
+   "error": null
+  },
+  {
+   "test": "chat_thinking",
+   "ok": true,
+   "stop_type": null,
+   "finish_reason": "stop",
+   "completion_tokens": 20,
+   "max_tokens": 8192,
+   "role_token_in_text": false,
+   "error": null
+  }
+ ],
+ "validate": {
+  "ts": "2026-12-15T18:06:35-0500",
+  "ctrl": "U312g-1214",
+  "n_rows": 15,
+  "n_tokens": 104107,
+  "G1": {
+   "kl32_gguf": 0.740609302503311,
+   "kl32_ctrl": 0.751085354585308,
+   "diff": -0.010476052081996978,
+   "max": 0.03,
+   "pass": true
+  },
+  "G2": {
+   "top1_gguf": 0.7294514297789774,
+   "top1_ctrl": 0.7278280999356431,
+   "max_drop": 0.01,
+   "pass": true
+  },
+  "G3": {
+   "pass": true
+  },
+  "reported": {
+   "diff_ci": {
+    "mean": -0.010476052081996985,
+    "lo": -0.017773610105811084,
+    "hi": -0.004304356729953148,
+    "n_tokens": 104107,
+    "n_clusters": 15
+   },
+   "per_panel": {
+    "x1214": -0.010476052081996978
+   }
+  },
+  "verdict": "PASS",
+  "rows": [
+   6,
+   26,
+   28,
+   48,
+   51,
+   55,
+   81,
+   91,
+   103,
+   113,
+   127,
+   144,
+   146,
+   147,
+   170
+  ],
+  "control": "engine G-KL scores (gates/gkl/U312g-1214, same rows, same 1214 teacher)"
+ },
+ "smoke": {
+  "verdict": "PASS",
+  "n": 20,
+  "n_ok": 20,
+  "loops": 0,
+  "parallel_max_calls": 3
+ },
+ "vision": {
+  "correct": 12,
+  "n": 12,
+  "newspaper": true,
+  "errors": []
+ },
+ "mmproj_vs_1017": {
+  "same_tensors": true,
+  "n_ours": 298,
+  "n_ref": 298,
+  "tensor_diffs": [],
+  "keys_only_ours": [],
+  "keys_only_ref": [],
+  "verdict": "SAME"
+ },
+ "build": {
+  "keepset_sha256": "96ec2d144c259a734acd72ba79506818d98aab55feeb5367a2699ba2f2bec375",
+  "expert_bpw": 1.7672125400641026,
+  "levels_short": "mostly IQ1_M, with MXFP4 (bit-exact from the source), IQ2_XXS, IQ2_XS, Q3_K slots"
+ },
+ "gguf": {
+  "file": "DeepSeek-V4.1-Flash-1214-U312-GPTQ.gguf",
+  "bytes": 104842044832,
+  "sha256": "5f884156d2814dc9aad64a38d0892b68174abcd8381914e191db631341c57b99"
+ },
+ "fork": {
+  "commit": "f40d8b978",
+  "code_equals": "9d19db67f"
+ },
+ "serve_args": "-ngl 999 -c 16384 -np 1 --jinja (embedded template) --no-prefill-assistant --mmproj",
+ "ts": "2026-12-16T14:07:38-0500"
+}

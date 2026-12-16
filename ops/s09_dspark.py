@@ -40,14 +40,16 @@ sys.path.insert(1, str(LCPP / "llama.cpp" / "gguf-py"))
 STAGE = "s09_dspark"
 S09 = env.WORK / "s09"
 OUT = S09 / "dspark"
-FILE = "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"   # unmodified drafter: no REAP tag in the name
+MODEL = env.BASE_REPO.split("/")[-1]                 # V41_BASE_REPO (default DeepSeek-V4.1-Flash-1017)
+FILE = f"dspark-{MODEL}-Q8_0.gguf"   # unmodified drafter: no REAP tag in the name
 NKEEP = int(os.environ.get("V41_NKEEP", 192))
-NAME = f"DeepSeek-V4.1-Flash-1017-REAP{NKEEP}"
-# the reference drafter, pinned (repo revision and LFS sha256 checked 2026-10-22)
-REF_REPO = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
-REF_REV = "60ad3651641b5c97679c807e064ab1d7a3ca1455"
-REF_SHA = "6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a"
-REF_DIR = Path(os.environ.get("S09_DSPARK_REF_DIR", "/media/patrickd/Seagate Portable Drive/v41_staging/dspark_ref"))
+NAME = os.environ.get("V41_S09_NAME", f"{MODEL}-REAP{NKEEP}")
+# the reference drafter, pinned (repo revision and LFS sha256 checked 2026-10-22); 1017 only unless overridden
+# (target_layers is read from config dspark_target_layer_ids, [37, 38, 39] in 1017 and 1214 alike, patch 0005)
+REF_REPO = os.environ.get("S09_DSPARK_REF_REPO", "unsloth/DeepSeek-V4.1-Flash-1017-GGUF")
+REF_REV = os.environ.get("S09_DSPARK_REF_REV", "60ad3651641b5c97679c807e064ab1d7a3ca1455")
+REF_SHA = os.environ.get("S09_DSPARK_REF_SHA", "6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a")
+REF_DIR = Path(os.environ.get("S09_DSPARK_REF_DIR", str(env.WORK / "s09" / "dspark_ref")))   # the run kept it on a USB drive
 PROMPT_TOKENS = 1024
 PORT = 18088
 GIB = 1 << 30
@@ -70,6 +72,7 @@ def convert() -> None:
     tmp = OUT / (FILE + ".tmp")
     cmd = [sys.executable, str(LCPP / "llama.cpp" / "convert_hf_to_gguf.py"), str(env.SRC), "--dspark",
            "--target-model-dir", str(env.SRC), "--outfile", str(tmp)]
+    cmd += os.environ.get("S09_CONVERT_EXTRA", "").split()   # 1214 SHIP: e.g. --use-temp-file (default: none, as 1017)
     log("convert: " + " ".join(cmd))
     subprocess.run(cmd, check=True)
     os.replace(tmp, out)

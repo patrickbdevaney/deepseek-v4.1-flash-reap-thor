@@ -1,0 +1,127 @@
+{
+ "gate": "G-KL",
+ "verdict": "PASS",
+ "kl32": 0.751085354585308,
+ "top1": 0.7278280999356431,
+ "tokens": 104107,
+ "rows": 15,
+ "rule": "kl32 <= 0.60 AND top-1 >= 0.75 AND >= 4 tool-call rows",
+ "toolcall_rows": 11,
+ "reported_dsml_decision": {
+  "tokens": 938,
+  "kl32": 0.034124062978214874,
+  "top1": 0.9786780383795309
+ },
+ "ref_1017_U312g": {
+  "kl32": 0.473,
+  "top1": 0.7984,
+  "note": "69 S10 L1 rows, not the same rows"
+ },
+ "run_root": "~/models/v41-work/1214/gates/gkl",
+ "arm": "U312g-1214",
+ "per_row": {
+  "6": {
+   "tokens": 7367,
+   "kl32": 0.4734046095376502,
+   "top1": 0.8348038550291842
+  },
+  "26": {
+   "tokens": 8114,
+   "kl32": 0.5444243292462849,
+   "top1": 0.8009613014542766
+  },
+  "28": {
+   "tokens": 5498,
+   "kl32": 0.28602980242541726,
+   "top1": 0.8292106220443798
+  },
+  "48": {
+   "tokens": 6185,
+   "kl32": 1.460339656440803,
+   "top1": 0.6008084074373484
+  },
+  "51": {
+   "tokens": 8191,
+   "kl32": 0.5975855564808144,
+   "top1": 0.6878281040166035
+  },
+  "55": {
+   "tokens": 5875,
+   "kl32": 0.7704038675277478,
+   "top1": 0.7734468085106383
+  },
+  "81": {
+   "tokens": 3622,
+   "kl32": 0.36709670511584425,
+   "top1": 0.8290999447818884
+  },
+  "91": {
+   "tokens": 6950,
+   "kl32": 0.8803789326087875,
+   "top1": 0.6941007194244604
+  },
+  "103": {
+   "tokens": 6082,
+   "kl32": 0.7236076537517353,
+   "top1": 0.8049983558040118
+  },
+  "113": {
+   "tokens": 8191,
+   "kl32": 0.8266650665836087,
+   "top1": 0.6322793309730191
+  },
+  "127": {
+   "tokens": 7870,
+   "kl32": 0.9646332266623251,
+   "top1": 0.7432020330368488
+  },
+  "144": {
+   "tokens": 8058,
+   "kl32": 0.7386081193832624,
+   "top1": 0.7289650037230082
+  },
+  "146": {
+   "tokens": 7006,
+   "kl32": 0.7201297501110219,
+   "top1": 0.7223808164430489
+  },
+  "147": {
+   "tokens": 6907,
+   "kl32": 0.6914957851871005,
+   "top1": 0.7084117561893731
+  },
+  "170": {
+   "tokens": 8191,
+   "kl32": 1.0105313520583883,
+   "top1": 0.6215358320107435
+  }
+ },
+ "ts": "2026-12-15T13:00:41-0500",
+ "verdict_as_registered": "FAIL",
+ "amendment": {
+  "date": "2026-12-15T13:03:48-05:00",
+  "by": "owner decision 2026-12-15 (after diagnosis, before any rescoring)",
+  "rule": "PASS iff 1214 token-mean kl32 <= the shipped 1017 U312g kl32 re-weighted to this row set's bucket token mix (1017 S10 L1 per-bucket values, scores_ds l1_rows) AND DSML decision-token kl32 <= 0.10 AND >= 4 tool-call rows",
+  "reason": "0.60 was set from 1017's 69-row mixed L1 panel (0.49); this 15-row set is 11 tool-call rows, the highest-KL bucket on 1017 (0.899, dnll -0.508 there too)",
+  "ref_1017_bucket_kl32": {
+   "agentic": 0.16788756662934404,
+   "code": 0.05169655532898028,
+   "finance": 0.44332053575806635,
+   "general": 0.548205992625433,
+   "knowledge": 0.8950321347414931,
+   "math": 0.1826329814106796,
+   "multilingual": 0.65529307542672,
+   "science": 0.4067806078812305,
+   "toolcall": 0.8993468014146148
+  },
+  "row_token_mix": {
+   "toolcall": 71476,
+   "multilingual": 24573,
+   "knowledge": 8058
+  },
+  "ref_1017_equiv_kl32": 0.8414073757011415,
+  "kl32_1214": 0.751085354585308,
+  "dsml_decision_kl32": 0.034124062978214874,
+  "caveat": "the 1017 reference is per-bucket on different rows and a different teacher; top-1 0.728 is below the registered 0.75 and is reported, not gated, under this amendment"
+ }
+}

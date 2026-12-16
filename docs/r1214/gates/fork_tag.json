@@ -1,0 +1,10 @@
+{
+ "tag": "v41-1214-u312",
+ "commit": "f40d8b978ea50531580e18f60a7e1e70402e1803",
+ "gated_commit": "f40d8b978",
+ "public_branch": "deepseek-v4.1-reap-thor",
+ "public_branch_head": "f40d8b978ea50531580e18f60a7e1e70402e1803",
+ "code_equals": "9d19db67f + 3d2f02cbc 23ecb22d4 0a6f85776 67db788b2 f40d8b978",
+ "repo": "https://github.com/patrickbdevaney/llama.cpp",
+ "ts": "2026-12-16T14:08:52-0500"
+}

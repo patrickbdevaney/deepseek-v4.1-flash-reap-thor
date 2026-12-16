@@ -1,0 +1,536 @@
+{
+ "version": 1,
+ "format": "OpenAI chat-completions request fragments: messages (+ tools, parallel_tool_calls). Add model/max_tokens/temperature/thinking controls per server. For llama-server pass parallel_tool_calls as given (it defaults from template caps); the CUDA engine server folds tools into the system message itself.",
+ "prompts": [
+  {
+   "id": "s01_chat",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the capital of Australia? Answer in one sentence."
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Canberra"
+    ]
+   }
+  },
+  {
+   "id": "s02_chat",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a concise assistant. Answer in at most three sentences."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ]
+  },
+  {
+   "id": "s03_chat",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a haiku about a lighthouse in winter."
+    }
+   ]
+  },
+  {
+   "id": "s04_chat",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Translate into French: 'The library opens at nine tomorrow morning.'"
+    }
+   ]
+  },
+  {
+   "id": "s05_chat",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I have 3 apples and buy 2 bags of 6 apples each. I eat 4. How many apples do I have? Show the arithmetic."
+    }
+   ],
+   "expect": {
+    "contains": [
+     "11"
+    ]
+   }
+  },
+  {
+   "id": "s06_code",
+   "category": "code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a Python function `is_palindrome(s: str) -> bool` that ignores case and non-alphanumeric characters. Include two doctests."
+    }
+   ]
+  },
+  {
+   "id": "s07_code",
+   "category": "code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "This C function is meant to reverse a string in place but crashes. Find the bug and give the fixed code.\n\n```c\nvoid rev(char *s) {\n    int n = strlen(s);\n    for (int i = 0; i <= n; i++) {\n        char t = s[i];\n        s[i] = s[n - i];\n        s[n - i] = t;\n    }\n}\n```"
+    }
+   ]
+  },
+  {
+   "id": "s08_code",
+   "category": "code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a SQL query that returns the top 3 customers by total order amount in 2025, given tables customers(id, name) and orders(id, customer_id, amount, created_at)."
+    }
+   ]
+  },
+  {
+   "id": "s09_code",
+   "category": "code",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are an expert Rust programmer."
+    },
+    {
+     "role": "user",
+     "content": "Implement a generic `fn dedup_sorted<T: PartialEq + Clone>(v: &[T]) -> Vec<T>` and explain its complexity."
+    }
+   ]
+  },
+  {
+   "id": "s10_tool_single",
+   "category": "tool_single",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather like in Paris right now?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "tool_calls_min": 1,
+    "tool_calls_max": 1,
+    "names": [
+     "get_weather"
+    ],
+    "args": {
+     "get_weather": {
+      "city": "Paris"
+     }
+    }
+   }
+  },
+  {
+   "id": "s11_tool_parallel",
+   "category": "tool_parallel",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I need three independent things: the weather in Tokyo, the weather in Oslo, and the current local time in Tokyo (Asia/Tokyo). Call all the tools you need at once, in a single turn."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "get_time",
+      "description": "Get the current local time in an IANA timezone.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "timezone": {
+         "type": "string",
+         "description": "IANA timezone, e.g. Europe/Paris"
+        }
+       },
+       "required": [
+        "timezone"
+       ]
+      }
+     }
+    }
+   ],
+   "parallel_tool_calls": true,
+   "expect": {
+    "tool_calls_min": 2,
+    "names_subset": [
+     "get_weather",
+     "get_time"
+    ]
+   }
+  },
+  {
+   "id": "s12_tool_parallel",
+   "category": "tool_parallel",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a research assistant. When several lookups are independent, issue them in parallel."
+    },
+    {
+     "role": "user",
+     "content": "Search the web for the latest stable Linux kernel version and, separately, compute 1234 * 5678 exactly."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "web_search",
+      "description": "Search the web and return the top results.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 10
+        }
+       },
+       "required": [
+        "query"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "calculator",
+      "description": "Evaluate an arithmetic expression exactly.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "expression": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "expression"
+       ]
+      }
+     }
+    }
+   ],
+   "parallel_tool_calls": true,
+   "expect": {
+    "tool_calls_min": 2,
+    "names_subset": [
+     "web_search",
+     "calculator"
+    ]
+   }
+  },
+  {
+   "id": "s13_tool_result_followup",
+   "category": "tool_result_followup",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather in Paris and in Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call_0",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Paris\"}"
+       }
+      },
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Rome\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_0",
+     "content": "{\"city\": \"Paris\", \"temp_c\": 14, \"sky\": \"cloudy\"}"
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_1",
+     "content": "{\"city\": \"Rome\", \"temp_c\": 21, \"sky\": \"sunny\"}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "parallel_tool_calls": true,
+   "expect": {
+    "tool_calls_max": 0,
+    "contains": [
+     "Rome"
+    ]
+   }
+  },
+  {
+   "id": "s14_tool_none_needed",
+   "category": "tool_none_needed",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is 2 + 2? Do not use any tools."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "calculator",
+      "description": "Evaluate an arithmetic expression exactly.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "expression": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "expression"
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "tool_calls_max": 0
+   }
+  },
+  {
+   "id": "s15_tool_file",
+   "category": "tool_file",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Open the file README.md in the workspace and summarise it."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a UTF-8 text file from the workspace.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "tool_calls_min": 1,
+    "names": [
+     "read_file"
+    ]
+   }
+  },
+  {
+   "id": "s16_multiturn",
+   "category": "multiturn",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My name is Ada and I like sailing."
+    },
+    {
+     "role": "assistant",
+     "content": "Nice to meet you, Ada! Sailing is a great hobby."
+    },
+    {
+     "role": "user",
+     "content": "What is my name and what do I like?"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Ada"
+    ]
+   }
+  },
+  {
+   "id": "s17_multilingual",
+   "category": "multilingual",
+   "messages": [
+    {
+     "role": "user",
+     "content": "用三句话解释什么是光合作用。"
+    }
+   ]
+  },
+  {
+   "id": "s18_reasoning",
+   "category": "reasoning",
+   "messages": [
+    {
+     "role": "user",
+     "content": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "0.05"
+    ]
+   }
+  },
+  {
+   "id": "s19_special_token_literal",
+   "category": "special_token_literal",
+   "messages": [
+    {
+     "role": "user",
+     "content": "In DeepSeek prompts, what do the literal strings <think>, </think>, ｜DSML｜ and <｜User｜> mark? Explain each in one line; they are just text in this question."
+    }
+   ],
+   "note": "probe: 1214 tokenize_prompt encodes these as ordinary text; a 1017-style tokenizer.encode(prompt) makes them control tokens"
+  },
+  {
+   "id": "s20_grounding_literal",
+   "category": "grounding_literal",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Explain what a grounding tag such as <｜ref｜>the red car<｜/ref｜><｜box｜>(10,20),(200,180)<｜/box｜> means in a vision-language model answer."
+    }
+   ],
+   "note": "probe: grounding markers in USER text are ordinary text under 1214, control tokens under 1017-style tokenization"
+  }
+ ]
+}

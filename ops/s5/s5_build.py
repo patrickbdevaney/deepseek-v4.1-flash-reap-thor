@@ -57,6 +57,13 @@ from ops.s5 import quant as Q  # noqa: E402
 R, DC = Q.R, Q.DC
 WORK = Q.WORK
 A192 = WORK / "thor" / "A192"
+# 1214 SHIP (no A192 for 1214): S5_DENSE_FROM=src takes each layer's dense tensors + 384 gate rows straight from source
+# shard L+3 (s07_quant.thor_layer_parts: the code that wrote A192, same names/order/bytes) and the globals from
+# S5_GLOBALS_DIR (s07_quant.py globals --out DIR). Unset = a192 = the 1017 behaviour, byte for byte.
+DENSE_FROM = os.environ.get("S5_DENSE_FROM", "a192")
+if DENSE_FROM not in ("a192", "src"):
+    raise SystemExit(f"S5_DENSE_FROM={DENSE_FROM!r}: a192 | src")
+GLOBALS_DIR = Path(os.environ.get("S5_GLOBALS_DIR", str(A192)))
 N_LAYERS, E_ALL = 40, 384
 GLOBAL_FILES = ("globals.safetensors", "vision.safetensors", "mtp-0.safetensors", "mtp-1.safetensors", "mtp-2.safetensors")
 MAX_POOLS = 8                                  # cuda/include/v41_kernels.h
@@ -265,34 +272,60 @@ def tensor_specs(L: int, pools: list[tuple[str, list[int]]], emit_d2: bool):
     return specs, tasks, {"n_slots": lo, "pools": pj}, slots
 
 
-def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, levels: dict, log, iq2: str = "numpy",
-                reuse: Path | None = None) -> dict:
-    global _IMP, _LEVELS, _EMIT_D2
-    pools = layer_pools(lay)
-    specs, tasks, pj, slots = tensor_specs(L, pools, emit_d2)
-    fname = TF.layer_file(L)
-    # dense: every A192 layer tensor except its gate rows and routed experts
-    ard = st_io.Reader(A192 / fname)
-    dense = [n for n in sorted(ard.names(), key=ard.offset) if ".ffn.experts." not in n and ".ffn.gate." not in n]
-    # gate: the teacher's 384 rows; A192's rows must be the teacher's rows at A192's keep-set
-    kA, _ = keepset.load(WORK / "s04" / "keepset.json")
+def require_src_master() -> None:
+    """src mode: the experts / gates (d2_ref.MASTER, V41_D2_MASTER) and the dense tensors (V41_SRC) must be one checkpoint."""
+    from ops.lib import env
+    if DENSE_FROM == "src" and Path(R.MASTER).resolve() != Path(env.SRC).resolve():
+        raise SystemExit(f"S5_DENSE_FROM=src: V41_D2_MASTER {R.MASTER} != V41_SRC {env.SRC} (set both to the same checkpoint)")
+
+
+def layer_dense(L: int) -> tuple[list[tuple[str, str, list[int], object]], list[tuple[str, str, np.ndarray]]]:
+    """-> (dense [(name, dtype, shape, array-or-getter)] in file order, gate [(name, dtype, the teacher's 384 rows)])"""
     wm = json.load(open(R.MASTER / "model.safetensors.index.json"))["weight_map"]
     gate = []
+    if DENSE_FROM == "src":
+        require_src_master()
+        from ops import s07_quant as S7
+        dl, gd = S7.thor_layer_parts(L)
+        dense = [(n, dt, list(np.shape(a)), a) for n, dt, a in dl]
+        for t in ("weight", "bias", "bias_vl"):
+            n, dt, a = gd[t]
+            full = np.asarray(R.STReader(R.MASTER / wm[n]).get(n))
+            if full.tobytes() != np.asarray(a).tobytes():
+                raise SystemExit(f"{n}: source shard rows != d2_ref.MASTER rows (refusing)")
+            gate.append((n, dt, full))
+        return dense, gate
+    # dense: every A192 layer tensor except its gate rows and routed experts
+    ard = st_io.Reader(A192 / TF.layer_file(L))
+    dense = [(n, ard.dtype(n), list(ard.h[n]["shape"]), (lambda n=n: ard.get(n)))
+             for n in sorted(ard.names(), key=ard.offset) if ".ffn.experts." not in n and ".ffn.gate." not in n]
+    # gate: the teacher's 384 rows; A192's rows must be the teacher's rows at A192's keep-set
+    kA, _ = keepset.load(WORK / "s04" / "keepset.json")
     for t in ("weight", "bias", "bias_vl"):
         n = f"layers.{L}.ffn.gate.{t}"
         full = np.asarray(R.STReader(R.MASTER / wm[n]).get(n))
         if not np.array_equal(full[kA[str(L)]], np.asarray(ard.get(n))):
             raise SystemExit(f"{n}: A192's rows are not the teacher's rows at A192's keep-set (refusing)")
         gate.append((n, ard.dtype(n), full))
+    return dense, gate
+
+
+def write_layer(L: int, lay: dict, out: Path, emit_d2: bool, workers: int, levels: dict, log, iq2: str = "numpy",
+                reuse: Path | None = None) -> dict:
+    global _IMP, _LEVELS, _EMIT_D2
+    pools = layer_pools(lay)
+    specs, tasks, pj, slots = tensor_specs(L, pools, emit_d2)
+    fname = TF.layer_file(L)
+    dense, gate = layer_dense(L)
     so = np.full(E_ALL, -1, np.int32)
     so[np.asarray(slots)] = np.arange(len(slots), dtype=np.int32)
-    allspecs = [(n, ard.dtype(n), list(ard.h[n]["shape"])) for n in dense]
+    allspecs = [(n, dt, sh) for n, dt, sh, _ in dense]
     allspecs += [(n, dt, list(arr.shape)) for n, dt, arr in gate]
     allspecs += [(f"layers.{L}.ffn.gate.slot_of", "I32", [E_ALL])]
     allspecs += [(n, dt, st) for n, dt, st, _ in specs]
     lf = LazyFile(out / fname, allspecs, {"format": TF.FORMAT, "layer": str(L), "s5": WRITER, "emit": "d2" if emit_d2 else "ggml"})
-    for n in dense:
-        lf.put(n, np.asarray(ard.get(n)))
+    for n, _, _, a in dense:
+        lf.put(n, np.asarray(a() if callable(a) else a))
     for n, _, arr in gate:
         lf.put(n, arr)
     lf.put(f"layers.{L}.ffn.gate.slot_of", so)
@@ -398,11 +431,18 @@ def cmd_write(a) -> None:
     out = Path(a.out)
     layers = sorted(int(L) for L in plan["layers"]) if not a.layers else a.layers
     full = layers == list(range(N_LAYERS))
+    only = a.only                     # 1214 sweep: write just these layers of the (full) recipe, no finalize
     emit_d2 = a.emit == "d2"
     levels = R.chosen_levels()
     keep = {str(L): sorted(int(e) for e in plan["layers"][str(L)]) for L in layers}
     fp = keepset.fingerprint(keep)
-    am = json.load(open(A192 / "thor.json"))
+    if DENSE_FROM == "src":
+        require_src_master()
+        from ops import s07_quant as S7
+        from ops.lib import env as _env
+        am = {"source_revision": _env.REVISION, "engram_tables": S7.engram_tables()}
+    else:
+        am = json.load(open(A192 / "thor.json"))
     ks = [len(keep[str(L)]) for L in layers]
     meta = {"keepset_sha256": fp, "n_routed_experts": max(ks), "arm": "S5", "source_revision": am.get("source_revision"),
             "heal": {"gains": {}, "folded_into": "none: S5 v1 is unhealed (S6 recovery is a separate gate)"},
@@ -416,6 +456,8 @@ def cmd_write(a) -> None:
             "d2": {"levels": {"iq2_xxs": list(levels["iq2_xxs"]), "iq2_xs": list(levels["iq2_xs"])}}}
     if a.reuse_from:
         meta["s5"]["reuse_from"] = str(a.reuse_from)
+    if DENSE_FROM == "src":
+        meta["s5"]["dense_from"] = "source shards (s07_quant.thor_layer_parts)"
     out.mkdir(parents=True, exist_ok=True)
     if (out / "thor.json").exists() and json.load(open(out / "thor.json")).get("complete"):
         print(f"[s5] {out} already complete")
@@ -427,7 +469,9 @@ def cmd_write(a) -> None:
     b = TF.Build(out, create=True, **meta)
     log = lambda m: print(f"[s5] {time.strftime('%H:%M:%S')} {m}", flush=True)
     keepset.save(out / "keepset.json", keep, source="s5 plan " + plan["sha256"][:16])
-    for L in layers:
+    for L in (only if only else layers):
+        if only and L not in layers:
+            raise SystemExit(f"--only {L}: not a layer of the plan")
         f = TF.layer_file(L)
         b = TF.Build(out)
         if b.has(f) and str(L) in b.m.get("pools", {}):
@@ -446,7 +490,13 @@ def cmd_write(a) -> None:
         b.save()
         log(f"L{L}: K={len(r['slots'])} pools {[(p['level'], p['hi'] - p['lo']) for p in r['pools']['pools']]} "
             f"{(out / f).stat().st_size / 2**30:.2f} GiB in {r['seconds']:.0f} s; sources {r['sources']}")
+    if only:
+        log(f"--only {only}: written; finalize with the same write command without --only")
+        return
     b = TF.Build(out)
+    missing = [L for L in layers if not (b.has(TF.layer_file(L)) and str(L) in b.m.get("pools", {}))]
+    if missing:
+        raise SystemExit(f"layers missing after write: {missing}")
     if emit_d2:
         tf = "d2-tables.safetensors"
         items = DC.table_items(levels)
@@ -457,21 +507,27 @@ def cmd_write(a) -> None:
                                  "stored_shape": list(arr.shape), "shape": list(arr.shape)}
         b.m["d2"].update(converter=DC.VERSION, tables=tf, writer=WRITER)
     if full and not a.no_globals:
+        gdir = A192 if DENSE_FROM == "a192" else GLOBALS_DIR
+        gm = json.load(open(gdir / "thor.json"))
+        if DENSE_FROM == "src" and (not gm.get("complete") or gm.get("source_revision") != am["source_revision"]):
+            raise SystemExit(f"{gdir}: globals not complete or not revision {am['source_revision']} (s07_quant.py globals --out)")
         for f in GLOBAL_FILES:
-            if f not in am["files"]:
+            if f not in gm["files"]:
+                if DENSE_FROM == "src":
+                    raise SystemExit(f"{gdir}: {f} missing")
                 continue
             if not (out / f).exists():
                 try:
-                    os.link(A192 / f, out / f)
+                    os.link(gdir / f, out / f)
                 except OSError:                    # other filesystem (patch build on the Seagate): symlink
-                    os.symlink(A192 / f, out / f)
-            for n, t in am["tensors"].items():
+                    os.symlink(gdir / f, out / f)
+            for n, t in gm["tensors"].items():
                 if t["file"] == f:
                     b.m["tensors"][n] = dict(t)
-            b.m["files"][f] = dict(am["files"][f])
+            b.m["files"][f] = dict(gm["files"][f])
         for f in ("tokenizer.json", "tokenizer_config.json"):
-            if (A192 / f).exists() and not (out / f).exists():
-                shutil.copyfile(A192 / f, out / f)
+            if (gdir / f).exists() and not (out / f).exists():
+                shutil.copyfile(gdir / f, out / f)
     b.m["expert_bytes"] = int(b.expert_bytes())
     nk = sum(ks)
     b.m["expert_bpw"] = b.m["expert_bytes"] * 8 / (nk * 3 * Q.DIM * Q.INTER)
@@ -491,15 +547,19 @@ D2_TAB_BYTES = {"iq2_xxs": 32768, "iq2_xs": 65536, "iq1_m": 32768}    # v41k::d2
 LOADER = REPO / "cuda" / "src" / "v41_model.cu"
 
 
-def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path | None, log) -> list[str]:
-    """CPU mirror of the loader path for a pooled build. Returns a list of failures (empty = PASS)."""
+def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path | None, log,
+                layers: list[int] | None = None, partial: bool = False, master: bool = True) -> list[str]:
+    """CPU mirror of the loader path for a pooled build. Returns a list of failures (empty = PASS).
+    1214 sweep: layers = check only these layers; partial = the build is still being written (no complete flag, no
+    D2 tables yet); master=False skips every comparison that reads the source shards (dense / gate equality and the
+    sampled-slot semantic check), for the final check after the streamed shards were deleted."""
     fails: list[str] = []
     F = lambda m: fails.append(m)
     m = json.load(open(build / "thor.json"))
     # Store: format / complete; consumer obligations 1-4
     if m.get("format") != "thor-v1":
         F("format != thor-v1")
-    if m.get("complete") is not True:
+    if m.get("complete") is not True and not partial:
         F("complete != true")
     known = {None, "Q2_K", "Q3_K", "Q4_K", "MXFP4_SRC", "KT2", "KT3", "D2_IQ2_XXS", "D2_IQ2_XS", "D2_IQ1_M"}
     unk = sorted({str(t.get("qtype")) for t in m["tensors"].values() if t.get("qtype") not in known})
@@ -546,6 +606,8 @@ def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path
     d2_used = set()
     for Ls, spec in sorted(pools_all.items(), key=lambda kv: int(kv[0])):
         L = int(Ls)
+        if layers is not None and L not in layers:
+            continue
         p = f"layers.{L}."
         S = int(spec["n_slots"])
         pools = spec["pools"]
@@ -648,16 +710,15 @@ def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path
             kk, _ = keepset.load(keep_path)
             if str(L) in kk and sorted(kk[str(L)]) != sorted(np.flatnonzero(so >= 0).tolist()):
                 F(f"L{L}: resident rows != keep-set")
-        # dense passthrough == A192, gate == master, gate bias/weight dtypes
-        ard = st_io.Reader(A192 / TF.layer_file(L))
+        # dense passthrough == A192 (src mode: == the source shard), gate == master, gate bias/weight dtypes
         brd = st_io.Reader(build / TF.layer_file(L))
-        for n in ard.names():
-            if ".ffn.experts." in n or ".ffn.gate." in n:
-                continue
+        if not master:
+            continue
+        for n, _, _, a in layer_dense(L)[0]:
             if n not in T:
                 F(f"L{L}: dense tensor {n} missing (bind_layer would throw)")
-            elif not np.array_equal(np.asarray(ard.get(n)), np.asarray(brd.get(n))):
-                F(f"L{L}: dense tensor {n} differs from A192")
+            elif not np.array_equal(np.asarray(a() if callable(a) else a), np.asarray(brd.get(n))):
+                F(f"L{L}: dense tensor {n} differs from {'A192' if DENSE_FROM == 'a192' else 'the source shard'}")
         wm = json.load(open(R.MASTER / "model.safetensors.index.json"))["weight_map"]
         for t in ("weight", "bias", "bias_vl"):
             n = p + "ffn.gate." + t
@@ -709,7 +770,7 @@ def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path
                 F(f"L{L} slot {P['lo'] + j} (teacher {e}, {lv}): eps {worst:.4f}, bound {bound[lv]}, pool identity {pool_eq}: wrong expert or bad bytes")
     # D2 tables: present, sized as the kernel expects, equal to a rebuild at the recorded levels
     hdr = open(REPO / "cuda" / "kernels" / "v41" / "v41_d2_mma.cuh").read()
-    for f in sorted(d2_used):
+    for f in ([] if partial else sorted(d2_used)):
         n = f"d2.table.{f}"
         if n not in T:
             F(f"{n} missing")
@@ -727,7 +788,8 @@ def check_build(build: Path, keep_path: Path | None, sample: int, ggml_src: Path
 
 def cmd_check(a) -> None:
     log = lambda m: print(f"[check] {m}", flush=True)
-    fails = check_build(Path(a.build), Path(a.keepset) if a.keepset else None, a.sample, None, log)
+    fails = check_build(Path(a.build), Path(a.keepset) if a.keepset else None, a.sample, None, log,
+                        layers=a.layers, partial=a.partial, master=not a.no_master)
     for f in fails:
         print(f"FAIL: {f}")
     print(f"loader-mirror check of {a.build}: {'PASS' if not fails else f'FAIL ({len(fails)})'}")
@@ -810,8 +872,12 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=4); p.add_argument("--no-globals", action="store_true")
     p.add_argument("--reuse-from", help="patch build: copy unchanged-level expert parts from this complete d2 build")
     p.add_argument("--iq2", choices=("numpy", "cpu", "cuda"), default="numpy", help="IQ2 search backend (S2-lite uses cuda; the K288 build must match it)")
+    p.add_argument("--only", type=int, nargs="*", help="1214 sweep: write only these layers of the full recipe; no finalize")
     p = sp.add_parser("check"); p.add_argument("--build", required=True); p.add_argument("--keepset")
     p.add_argument("--sample", type=int, default=1)
+    p.add_argument("--layers", type=int, nargs="*", help="check only these layers")
+    p.add_argument("--partial", action="store_true", help="build still being written: no complete flag / D2 tables yet")
+    p.add_argument("--no-master", action="store_true", help="skip comparisons that read the source shards")
     p = sp.add_parser("gate"); p.add_argument("--work", required=True)
     p.add_argument("--layers", type=int, nargs="+", default=[5, 39]); p.add_argument("--workers", type=int, default=4)
     p.add_argument("--sample", type=int, default=2)

@@ -7,7 +7,10 @@ template forced exactly as llamacpp/convert_v41_reap.py does. The output is a te
 (hparams from set_gguf_parameters + tokenizer from set_vocab + general.*) thor2gguf copies, then overrides the
 REAP-specific keys (expert_count 312, reap.*, pool bounds, nextn) itself.
 
-  python -I ops/gguf/kv_donor.py --out $W/gguf/kv_donor.gguf [--base ~/models/DeepSeek-V4.1-Flash-1017]
+  python -I ops/gguf/kv_donor.py --out $W/gguf/kv_donor.gguf [--base ~/models/DeepSeek-V4.1-Flash-1017] [--template J]
+  1214: --base ~/models/DeepSeek-V4.1-Flash-1214 --out $W/1214/gguf/kv_donor.gguf (general.name/version come from the
+  base dir name, so the 1017 donor cannot be reused verbatim); --template <base>/chat_template.jinja embeds 1214's own
+  template (G-ENC: the release template matches 1214 renders 12/40, 1214's jinja 40/40).
   python -I ops/gguf/kv_donor.py --dump $W/gguf/kv_donor.gguf      # list KVs (arrays summarised)
 
 CPU only. Run in a MemoryMax scope (tokenizer + index fit well under 2 GiB).
@@ -26,20 +29,20 @@ HOME = Path.home()
 TEMPLATE = REPO / "llamacpp" / "llama.cpp" / "models" / "templates" / "deepseek-ai-DeepSeek-V4.1-Flash.jinja"
 
 
-def template() -> str:
-    t = TEMPLATE.read_text(encoding="utf-8")
-    if "' calls>" not in t:        # same guard as convert_v41_reap.v41_chat_template (V4.1 DSML tag)
-        raise SystemExit(f"{TEMPLATE}: not the V4.1 template")
+def template(path: Path = TEMPLATE) -> str:
+    t = Path(path).read_text(encoding="utf-8")
+    if "' calls>" not in t and not ("DSML" in t and " calls>" in t):   # V4.1 DSML tag (release template / 1214 jinja)
+        raise SystemExit(f"{path}: not a V4.1 template")
     return t
 
 
-def make(base: Path, out: Path) -> int:
+def make(base: Path, out: Path, tpl_path: Path = TEMPLATE) -> int:
     sys.path.insert(0, str(FORK / "gguf-py"))
     sys.path.insert(0, str(FORK))
     from conversion import deepseek as ds  # type: ignore
 
     cls = ds.DeepseekV41Model
-    tpl = template()
+    tpl = template(tpl_path)
     orig_vocab = cls.set_vocab
 
     def set_vocab(self):
@@ -84,13 +87,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", type=Path, default=HOME / "models" / "DeepSeek-V4.1-Flash-1017")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--template", type=Path, default=TEMPLATE, help="chat template to embed (default: the release template)")
     ap.add_argument("--dump", type=Path)
     a = ap.parse_args()
     if a.dump:
         return dump(a.dump)
     if not a.out:
         ap.error("--out or --dump")
-    return make(a.base, a.out)
+    return make(a.base, a.out, a.template)
 
 
 if __name__ == "__main__":

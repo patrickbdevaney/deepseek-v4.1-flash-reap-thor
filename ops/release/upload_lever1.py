@@ -23,9 +23,11 @@ os.environ.pop("HF_XET_HIGH_PERFORMANCE", None)
 os.environ["HF_XET_FIXED_UPLOAD_CONCURRENCY"] = "8"
 
 W = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
-OV = W / "thor" / "overlay_nvfp4_gptq"
+# 1214 SHIP: V41_RELEASE_OVERLAY_GPTQ, V41_RELEASE_REPO (the repo upload_u312.py created PRIVATE; never made public
+# here); manifest under $V41_WORK/release. Defaults = the 1017 U312 release.
+OV = Path(os.environ.get("V41_RELEASE_OVERLAY_GPTQ", str(W / "thor" / "overlay_nvfp4_gptq")))
 DST = "overlay_nvfp4_gptq"
-REPO_NAME = "DeepSeek-V4.1-Flash-1017-U312-Thor"
+REPO_NAME = os.environ.get("V41_RELEASE_REPO", "DeepSeek-V4.1-Flash-1017-U312-Thor")
 MF = W / "release" / "u312_overlay_gptq_manifest.json"
 
 
@@ -97,7 +99,8 @@ def main():
         if any(r.get(f"{DST}/{n}") != v["sha256"] for n, v in m.items()):
             t0 = time.time()
             h.upload_folder(folder_path=str(OV), path_in_repo=DST, repo_id=repo, allow_patterns=["L*.safetensors"],
-                            commit_message="Lever 1: GPTQ-rounded NVFP4 overlay (gate PASS, d -0.0172 kl32)")
+                            commit_message=os.environ.get("V41_RELEASE_L1_MSG",   # 1214 SHIP: 1017 text is 1017-specific
+                                                          "Lever 1: GPTQ-rounded NVFP4 overlay (gate PASS, d -0.0172 kl32)"))
             log(f"overlay uploaded in {time.time() - t0:.0f} s")
         h.upload_file(path_or_fileobj=str(MF), path_in_repo=f"{DST}/MANIFEST.json", repo_id=repo,
                       commit_message="GPTQ overlay manifest (bytes + sha256)")

@@ -74,6 +74,12 @@ def main():
     nxt = np.empty(T, np.int64); nxt[:-1] = tok[1:]; nxt[-1] = -1
     nfl = np.zeros(T, np.uint8); nfl[:-1] = fl[1:]          # flags of the token being predicted at position t
     ok = ~last
+    # 1214 SHIP mixed corpus (old s02 rows carry image spans and pad): score only positions whose next token is a valid
+    # text token. S1/L1b corpora are all text and all valid, so this changes nothing for them.
+    ty, va = np.load(C / "types.npy"), np.load(C / "valid.npy")
+    txt = (ty == -1) & (va == 1)
+    nxt_txt = np.zeros(T, bool); nxt_txt[:-1] = txt[1:]
+    ok &= nxt_txt & (va == 1)
     hit1 = np.asarray(ti)[:, 0] == nxt
     in32 = (np.asarray(ti) == nxt[:, None]).any(1)
     nl = np.asarray(nll)

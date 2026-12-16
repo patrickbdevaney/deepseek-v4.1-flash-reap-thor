@@ -31,13 +31,16 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ops.lib import drift, env  # noqa: E402
 
-D = env.WORK / "s03"
+import os  # noqa: E402
+# 1214 SHIP: DRIFT_S03 = the pass dir holding routing/ + bank/ (default WORK/s03), DRIFT_ROWS = its corpus rows.jsonl
+D = Path(os.environ.get("DRIFT_S03", env.WORK / "s03"))
+ROWS = Path(os.environ.get("DRIFT_ROWS", env.WORK / "corpus" / "rows.jsonl"))
 CFG = json.load(open(env.INFERENCE / "config.json"))
 E, N_LAYERS = CFG["n_routed_experts"], CFG["n_layers"]
 
 
 def load_rows(which: str):
-    rows = [json.loads(l) for l in open(env.WORK / "corpus" / "rows.jsonl")]
+    rows = [json.loads(l) for l in open(ROWS)]
     keep = [r for r in rows if which == "all" or (which == "heldout") == r["heldout"]]
     return keep
 

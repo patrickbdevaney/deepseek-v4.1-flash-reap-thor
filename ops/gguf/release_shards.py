@@ -30,15 +30,23 @@ from huggingface_hub import HfApi  # noqa: E402
 import gguf  # noqa: E402
 
 R = Path(__file__).resolve().parents[2]
-W = Path.home() / "models" / "v41-work"
-SRC = W / "gguf" / "full" / "DeepSeek-V4.1-Flash-1017-U312-GPTQ.gguf"
-SRC_SHA = "5a71ff1ed9a53f1e9dcd1e1b5a5a2ad91e904e5f55d26b35e5ea35f0372d96ae"
+# 1214 SHIP: V41_WORK, V41_GGUF_NAME, V41_GGUF_OUT (the full GGUF, as convert_full.sh), V41_GGUF_SHA (else read from
+# <gguf>.sha256, which convert_full.sh writes), V41_GGUF_REPO; defaults = the 1017 U312 release. Repo is created PRIVATE.
+W = Path(os.environ.get("V41_WORK", Path.home() / "models" / "v41-work"))
+NAME = os.environ.get("V41_GGUF_NAME", "DeepSeek-V4.1-Flash-1017-U312-GPTQ")
+SRC = Path(os.environ.get("V41_GGUF_OUT", str(Path.home() / "models" / "v41-work" / "gguf" / "full" / f"{NAME}.gguf")))
+SRC_SHA = os.environ.get("V41_GGUF_SHA") or (
+    open(str(SRC) + ".sha256").read().split()[0] if "V41_GGUF_OUT" in os.environ and Path(str(SRC) + ".sha256").exists()
+    else "5a71ff1ed9a53f1e9dcd1e1b5a5a2ad91e904e5f55d26b35e5ea35f0372d96ae")
 OUT = W / "gguf" / "release_shards"
-PREFIX = OUT / "DeepSeek-V4.1-Flash-1017-U312-GPTQ"
+# 12-15: shards may be staged on another drive (V41_SHARD_DIR) when NVMe is too full; the floor guard then watches
+# that drive (V41_SHARD_FLOOR_GIB). Ledger, split.log and release.json stay in OUT.
+SHARD_DIR = Path(os.environ.get("V41_SHARD_DIR", str(OUT)))
+PREFIX = SHARD_DIR / NAME
 SPLIT = R / "llamacpp" / "llama.cpp" / "build-thor" / "bin" / "llama-gguf-split"
-REPO = "DeepSeek-V4.1-Flash-1017-U312-GGUF"
+REPO = os.environ.get("V41_GGUF_REPO", "DeepSeek-V4.1-Flash-1017-U312-GGUF")
 LEDGER = OUT / "uploaded.json"
-FLOOR_GIB = 60
+FLOOR_GIB = int(os.environ.get("V41_SHARD_FLOOR_GIB", "60"))
 
 
 def log(m):
@@ -46,7 +54,7 @@ def log(m):
 
 
 def free_gib():
-    s = os.statvfs(W)
+    s = os.statvfs(SHARD_DIR)
     return s.f_bavail * s.f_frsize / 2**30
 
 
@@ -72,16 +80,17 @@ def infos(path):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    SHARD_DIR.mkdir(parents=True, exist_ok=True)
     ledger = json.load(open(LEDGER)) if LEDGER.exists() else {}
     api = HfApi()
     repo_id = f"{api.whoami()['name']}/{REPO}"
     api.create_repo(repo_id, private=True, exist_ok=True)
     if api.model_info(repo_id).private is not True:
         log(f"NOTE: {repo_id} is already public; uploads continue (audit gates any card change)")
-    for stale in OUT.glob("*-of-*.gguf"):
+    for stale in SHARD_DIR.glob("*-of-*.gguf"):
         log(f"removing stale partial {stale.name}")
         stale.unlink()
-    log(f"src {SRC} ({SRC.stat().st_size} B); NVMe free {free_gib():.1f} GiB; repo {repo_id}")
+    log(f"src {SRC} ({SRC.stat().st_size} B); shard-dir {SHARD_DIR} free {free_gib():.1f} GiB; repo {repo_id}")
     sp = subprocess.Popen([str(SPLIT), "--split-max-size", "20G", str(SRC), str(PREFIX)],
                           stdout=open(OUT / "split.log", "a"), stderr=subprocess.STDOUT)
     log(f"splitter pid {sp.pid}")
@@ -135,7 +144,7 @@ def main():
     tensors, counts = {}, set()
     while True:
         rc = sp.poll()
-        shards = sorted(OUT.glob("*-of-*.gguf"))
+        shards = sorted(SHARD_DIR.glob("*-of-*.gguf"))
         ready = shards if rc == 0 else shards[:-1]
         for p in ready:
             if p.name in done:
@@ -150,7 +159,7 @@ def main():
             done.append(p.name)
         if rc is not None and rc != 0:
             raise SystemExit(f"STOP splitter rc={rc} (see {OUT / 'split.log'})")
-        if rc == 0 and not list(OUT.glob("*-of-*.gguf")):
+        if rc == 0 and not list(SHARD_DIR.glob("*-of-*.gguf")):
             break
         time.sleep(30)
 
