@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1214 SHIP model cards: README.md for patrickbdevaney/DeepSeek-V4.1-Flash-1214-U312-Thor and -1214-U312-GGUF.
+"""1214 SHIP model cards: README.md for patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor and -1214-U312-GGUF.
 
 Templates adapted from the 1017 cards (ops/release/cards/u312_README.md, u312_gguf_README.md). Every number comes from
 a gate JSON or the build/release metadata at generation time; a missing gate JSON, a gate that must have passed and did
@@ -29,8 +29,8 @@ GH = "https://github.com/patrickbdevaney/deepseek-v4.1-flash-reap-thor"
 HF = "https://huggingface.co"
 R17_THOR = "patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-Thor"
 R17_GGUF = "patrickbdevaney/DeepSeek-V4.1-Flash-1017-U312-GGUF"
-R14_THOR = "patrickbdevaney/DeepSeek-V4.1-Flash-1214-U312-Thor"
-R14_GGUF = "patrickbdevaney/DeepSeek-V4.1-Flash-1214-U312-GGUF"
+R14_THOR = "patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor"
+R14_GGUF = "patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF"
 FORK = "https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor"
 
 
@@ -103,7 +103,7 @@ tags:
   - cuda
 ---
 
-# DeepSeek-V4.1-Flash-1214-U312-Thor
+# DeepSeek-V4.1-Flash-1214-128GB-312E-Thor
 
 This is [DeepSeek-V4.1-Flash-1214]({HF}/{BASE}) cut to **312 of 384 routed experts per layer**. The kept experts are
 quantized to about {{BPW}} bits per weight, and the dense weights are served from a GPTQ-rounded NVFP4 overlay. It is
@@ -166,14 +166,14 @@ The server and its start script are in [`cuda/`]({GH}/tree/main/cuda) of the pip
 
 ```bash
 # 1. this repository (weights, NVFP4 overlays, tokenizer)
-hf download {R14_THOR} --local-dir ~/models/DeepSeek-V4.1-Flash-1214-U312-Thor
+hf download {R14_THOR} --local-dir ~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor
 
 # 2. Engram row files on local NVMe, built from the 1214 base checkpoint (see below), at $CKPT/engram_rows or ENGRAM_DIR
 
 # 3. build and start
 git clone {GH} && cd deepseek-v4.1-flash-reap-thor/cuda
 scripts/build_v41.sh v41_server
-CKPT=~/models/DeepSeek-V4.1-Flash-1214-U312-Thor ./start.sh   # GPTQ NVFP4 overlay, DSpark K=3, 32K context
+CKPT=~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor ./start.sh   # GPTQ NVFP4 overlay, DSpark K=3, 32K context
 ```
 
 The gates launched `v41_server` (the v1.1 engine, unchanged) directly with `--ckpt`, `--keepset`, `--engram`,
@@ -214,7 +214,7 @@ MIT, the same as the base model. The weights are derived from [DeepSeek-V4.1-Fla
 
 ```bibtex
 @misc{devaney2026dsv41u312thor1214,
-  title        = {DeepSeek-V4.1-Flash-1214-U312-Thor: a 312-of-384 expert DeepSeek-V4.1-Flash-1214 for one Jetson AGX Thor},
+  title        = {DeepSeek-V4.1-Flash-1214-128GB-312E-Thor: a 312-of-384 expert DeepSeek-V4.1-Flash-1214 for one Jetson AGX Thor},
   author       = {Patrick Devaney},
   year         = {2026},
   howpublished = {\\url{https://huggingface.co/{R14_THOR}}}
@@ -240,9 +240,9 @@ tags:
   - jetson-thor
 ---
 
-# DeepSeek-V4.1-Flash-1214-U312-GGUF
+# DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF
 
-This is the GGUF version of [DeepSeek-V4.1-Flash-1214-U312-Thor]({HF}/{R14_THOR}), for llama.cpp. It holds the same
+This is the GGUF version of [DeepSeek-V4.1-Flash-1214-128GB-312E-Thor]({HF}/{R14_THOR}), for llama.cpp. It holds the same
 weights as that build: **312 of 384 routed experts per layer** of [DeepSeek-V4.1-Flash-1214]({HF}/{BASE}) at about
 {{BPW}} bits per weight, and the dense path from the **GPTQ NVFP4 overlay**. The tensors were written straight from the
 `thor-v1` layout by the same converter as the [1017 U312 GGUF]({HF}/{R17_GGUF}). Nothing was requantized from another
@@ -289,12 +289,12 @@ see the [Thor card]({HF}/{R14_THOR}) for what was measured on the build itself.
 ```bash
 git clone -b {{FORK_TAG}} https://github.com/patrickbdevaney/llama.cpp && cd llama.cpp
 thor/build.sh                                  # CUDA, sm_110
-hf download {R14_GGUF} --local-dir ~/models/DeepSeek-V4.1-Flash-1214-U312-GGUF
+hf download {R14_GGUF} --local-dir ~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF
 
 LLAMA_ENGRAM_ROWFILE_DIR=<dir with the two .v41rows files> \\
-build/bin/llama-server -m ~/models/DeepSeek-V4.1-Flash-1214-U312-GGUF/{{SHARD1}} \\
+build/bin/llama-server -m ~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF/{{SHARD1}} \\
   -ngl 999 -c 16384 -np 1 --jinja --no-prefill-assistant \\
-  --mmproj ~/models/DeepSeek-V4.1-Flash-1214-U312-GGUF/{{MMPROJ_NAME}}
+  --mmproj ~/models/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF/{{MMPROJ_NAME}}
 ```
 
 **Use `--jinja`.** It selects the chat template embedded in the GGUF, which is 1214's own `chat_template.jinja`

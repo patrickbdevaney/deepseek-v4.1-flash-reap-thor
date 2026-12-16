@@ -23,7 +23,7 @@
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env1214.sh"
 cd $R; exec >> $R/ops/logs/1214_up_gguf.log 2>&1
-REPO=patrickbdevaney/DeepSeek-V4.1-Flash-1214-U312-GGUF
+REPO=patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF
 G=$W14/gates; GW=$W14/gguf; RD=$W14/release; NAME=DeepSeek-V4.1-Flash-1214-U312-GPTQ; GGUF=$GW/full/$NAME.gguf
 MM=$W14/s09/mmproj/mmproj-DeepSeek-V4.1-Flash-1214-bf16.gguf; DR=$W14/s09/dspark/dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf
 LIC=$V41_SRC/LICENSE; CARD=$RD/gguf_README.md; REL=$GW/release_shards/release.json; HR="$PY -I $R/ops/r1214/hfrel.py"

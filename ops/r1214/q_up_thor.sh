@@ -16,7 +16,7 @@
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env1214.sh"
 cd $R; exec >> $R/ops/logs/1214_up_thor.log 2>&1
-REPO=patrickbdevaney/DeepSeek-V4.1-Flash-1214-U312-Thor
+REPO=patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor
 B=${B1214:-$W14/thor/KU312}; G=$W14/gates; RD=$W14/release; ST=$RD/thor_stage; CARD=$RD/thor_README.md
 LIC=$V41_SRC/LICENSE; HR="$PY -I $R/ops/r1214/hfrel.py"
 cpu() { systemd-run --user --scope -q -p MemoryMax=${CPU_MEM:-6G} nice -n 19 env CUDA_VISIBLE_DEVICES= "$@"; }
