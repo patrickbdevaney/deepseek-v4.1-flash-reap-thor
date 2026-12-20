@@ -4,6 +4,7 @@
 #include "v41_model.h"
 #include "v41_spec.h"
 #include "safetensors.h"
+#include "lf_demote.h"
 #include <cuda.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -26,7 +27,7 @@ namespace v41m {
 using namespace v41;
 
 // =========================================================================== Store
-Store::Store(const std::string& dir, const Filter& want, const Rename& rename) {
+Store::Store(const std::string& dir, const Filter& want, const Rename& rename, const Drops* drop) {
     // Two layouts: a thor-v1 build (thor.json + layer-NN/globals/... files, ops/lib/thor_format.md)
     // or an HF checkpoint (model.safetensors.index.json). Missing files are skipped (partial
     // checkpoints for per-layer golden runs); has() reports what loaded.
@@ -53,7 +54,8 @@ Store::Store(const std::string& dir, const Filter& want, const Rename& rename) {
             std::sort(files.begin(), files.end());
         }
     }
-    struct Item { std::string name; int fd; size_t off, n; std::string dtype; std::vector<int64_t> shape; };
+    struct Item { std::string name; int fd; size_t off, n; std::string dtype; std::vector<int64_t> shape;
+                  std::vector<int> pos; size_t stride = 0, dev_n = 0; };   // pos/stride: V41_DEMOTE dropped rows
     std::vector<Item> items; size_t total = 0;
     for (const auto& f : files) {
         if (f.size() < 12 || f.compare(f.size() - 12, 12, ".safetensors") != 0) continue;
@@ -65,7 +67,18 @@ Store::Store(const std::string& dir, const Filter& want, const Rename& rename) {
             if (t.first.compare(0, 6, "__pad.") == 0 || !want(nm)) continue;   // thor-v1 padding tensors
             Item it{nm, sh->fd(), sh->dataFileOffset() + (size_t)(t.second.data - sh->dataStart()), t.second.nbytes,
                     t.second.dtype, t.second.shape};
-            total += (it.n + 255) & ~(size_t)255;
+            it.dev_n = it.n;
+            if (drop) {
+                auto dr = drop->find(nm);
+                if (dr != drop->end() && !dr->second.empty()) {
+                    if (it.shape.empty() || it.shape[0] <= 0 || it.n % (size_t)it.shape[0])
+                        throw std::runtime_error("V41_DEMOTE: " + nm + " is not a stacked tensor");
+                    it.stride = it.n / (size_t)it.shape[0];
+                    it.pos = lfd::compact_pos((int)it.shape[0], dr->second);
+                    it.dev_n = it.n - dr->second.size() * it.stride;
+                }
+            }
+            total += (it.dev_n + 255) & ~(size_t)255;
             items.push_back(std::move(it));
             any = true;
         }
@@ -75,18 +88,31 @@ Store::Store(const std::string& dir, const Filter& want, const Rename& rename) {
     int dev = 0; CK(cudaGetDevice(&dev));
     CK(cudaMallocManaged(&arena_, total));
     size_t off = 0;
-    for (auto& it : items) {
-        char* dst = (char*)arena_ + off; size_t got = 0;
-        while (got < it.n) {
-            const size_t want_n = std::min(it.n - got, (size_t)1 << 30);
-            const ssize_t r = pread(it.fd, dst + got, want_n, (off_t)(it.off + got));
+    auto read_range = [](const Item& it, char* dst, size_t src_off, size_t n) {
+        size_t got = 0;
+        while (got < n) {
+            const size_t want_n = std::min(n - got, (size_t)1 << 30);
+            const ssize_t r = pread(it.fd, dst + got, want_n, (off_t)(it.off + src_off + got));
             if (r <= 0) throw std::runtime_error("pread failed for " + it.name);
             got += (size_t)r;
         }
+    };
+    for (auto& it : items) {
+        char* dst = (char*)arena_ + off;
+        if (it.pos.empty()) read_range(it, dst, 0, it.n);
+        else {                                        // V41_DEMOTE: runs of kept rows, compacted
+            const int R = (int)it.pos.size();
+            for (int a = 0; a < R;) {
+                if (it.pos[a] < 0) { ++a; continue; }
+                int b = a; while (b < R && it.pos[b] >= 0) ++b;
+                read_range(it, dst + (size_t)it.pos[a] * it.stride, (size_t)a * it.stride, (size_t)(b - a) * it.stride);
+                a = b;
+            }
+        }
         posix_fadvise(it.fd, (off_t)it.off, (off_t)it.n, POSIX_FADV_DONTNEED);   // no page-cache double copy
-        DevT d; d.p = dst; d.dtype = it.dtype; d.shape = it.shape; d.nbytes = it.n;
+        DevT d; d.p = dst; d.dtype = it.dtype; d.shape = it.shape; d.nbytes = it.n; d.pos = std::move(it.pos);
         t_.emplace(it.name, std::move(d));
-        off += (it.n + 255) & ~(size_t)255;
+        off += (it.dev_n + 255) & ~(size_t)255;
     }
     bytes_ = total;
     files_.clear();                                   // unmap the headers; the data is in the arena
@@ -280,6 +306,8 @@ static void bind_pools(Model& m, int L, const nlohmann::json& spec, bool hw, Exp
             const size_t stride = t->nbytes / t->shape[0];
             const int F = d2_fmt_id(q);
             const DevT* sc = nullptr;
+            if (!t->pos.empty() && F != d2_fmt_id("D2_IQ1_M"))   // V41_DEMOTE only ever drops D2 IQ1_M rows
+                throw std::runtime_error(p + key + ": rows dropped (V41_DEMOTE) from a non-D2_IQ1_M pool");
             if (F >= 0) {
                 if (stride != v41k::d2_bytes_of(F, rows, K)) throw std::runtime_error(p + key + ": D2 bytes per expert do not match " + q);
                 if (stride % 16) throw std::runtime_error(p + key + ": D2 expert stride not 16-byte aligned");
@@ -300,6 +328,11 @@ static void bind_pools(Model& m, int L, const nlohmann::json& spec, bool hw, Exp
             for (int e = Pl.lo; e < Pl.hi; ++e) {
                 const int se = first + e - Pl.lo;
                 const size_t slot = lo_part ? 6 + j : 2 * j;
+                if (!t->pos.empty()) {                    // V41_DEMOTE: a dropped row's slot keeps a null pointer
+                    const int ps = t->pos[se];            // (no gate row maps to it: bind_layer sets slot_of -1)
+                    tab[slot * S + e] = ps < 0 ? nullptr : (const char*)t->p + (size_t)ps * stride;
+                    continue;
+                }
                 tab[slot * S + e] = (const char*)t->p + (size_t)se * stride;
                 if (sc) tab[(slot + 1) * S + e] = (const char*)sc->p + (size_t)se * (sc->nbytes / sc->shape[0]);
             }
@@ -493,6 +526,21 @@ void bind_layer(Model& m, int L, bool hw) {
             if (getenv("V41_ROUTER_NOPERM")) throw std::runtime_error(p + "a resident mask needs the permuted gate (unset V41_ROUTER_NOPERM)");
             w.gate_rows = gate_rows_all;
             w.rmask.slot_of = (const int*)so.p;
+            if (const lfd::Layer* dl = m.demote ? m.demote->layer(L) : nullptr) {
+                // V41_DEMOTE: a fresh map with the demoted rows non-resident (the store's slot_of stays untouched); their
+                // slots' pointers are null (bind_pools), and lazy-fill serves the rows from the layer file
+                const std::vector<int> h2 = lfd::demoted_slot_of(h, *dl);
+                std::vector<const void*> tb(9 * (size_t)E);
+                CK(cudaMemcpy(tb.data(), w.ex.dev_tables, tb.size() * sizeof(void*), cudaMemcpyDeviceToHost));
+                for (const auto& r : dl->recs)
+                    if (tb[0 * (size_t)E + r.slot] || tb[2 * (size_t)E + r.slot] || tb[4 * (size_t)E + r.slot])
+                        throw std::runtime_error(p + "V41_DEMOTE: slot " + std::to_string(r.slot) + " was loaded (store did not drop it)");
+                int* d2s = nullptr;
+                CK(cudaMalloc(&d2s, (size_t)gate_rows_all * 4));
+                CK(cudaMemcpy(d2s, h2.data(), (size_t)gate_rows_all * 4, cudaMemcpyHostToDevice));
+                CK(cudaDeviceSynchronize());
+                w.rmask.slot_of = d2s;
+            }
             static const int tele = [] { const char* e = getenv("V41_ROUTE_TELE"); return e ? atoi(e) : 0; }();
             if (tele > 0) {
                 CK(cudaMalloc(&w.rmask.ring, (size_t)tele * N_ACT * 4)); CK(cudaMemset(w.rmask.ring, 0xff, (size_t)tele * N_ACT * 4));
@@ -512,6 +560,44 @@ void bind_layer(Model& m, int L, bool hw) {
         throw std::runtime_error(p + "router rows != expert count (REAP surgery must prune the router too)");
     m.n_routed = E;
     w.ex.tab.heal_gain = S.opt<float>(p + "ffn.heal_gain");
+}
+
+// DS-2 (a): embed.weight's file and byte offset (thor.json "tensors", or the HF index), checked BF16 [VOCAB, DIM]
+static std::shared_ptr<EmbedRowStore> open_embed_rows(const std::string& dir, const std::string& thor_json) {
+    std::string file;
+    if (!thor_json.empty()) {
+        const auto j = nlohmann::json::parse(thor_json);
+        if (j.contains("tensors") && j["tensors"].contains("embed.weight")) file = j["tensors"]["embed.weight"].value("file", "");
+    } else {
+        std::string idx;
+        try { idx = st::read_file(dir + "/model.safetensors.index.json"); } catch (...) {}
+        if (!idx.empty()) {
+            const auto j = nlohmann::json::parse(idx);
+            if (j.contains("weight_map") && j["weight_map"].contains("embed.weight")) file = j["weight_map"]["embed.weight"].get<std::string>();
+        }
+    }
+    if (file.empty()) throw std::runtime_error("V41_EMBED_NVME: cannot find embed.weight's file under " + dir);
+    const std::string path = dir + "/" + file;
+    uint64_t off = 0;
+    {
+        st::SafeTensors sh(path);                            // header only (mmap; no data page is touched)
+        const auto& all = sh.all();
+        auto it = all.find("embed.weight");
+        if (it == all.end()) throw std::runtime_error("V41_EMBED_NVME: " + path + " has no embed.weight");
+        const auto& t = it->second;
+        if (t.dtype != "BF16" || t.shape.size() != 2 || t.shape[0] != VOCAB || t.shape[1] != DIM ||
+            t.nbytes != (size_t)VOCAB * DIM * 2)
+            throw std::runtime_error("V41_EMBED_NVME: embed.weight is not BF16 [VOCAB, DIM]");
+        off = sh.dataFileOffset() + (size_t)(t.data - sh.dataStart());
+    }
+    const char* e = getenv("V41_EMBED_LRU");
+    const int lru = e ? std::max(0, atoi(e)) : 4096;
+    auto r = std::make_shared<EmbedRowStore>();
+    std::string err;
+    if (!r->open(path, off, VOCAB, DIM, lru, &err)) throw std::runtime_error("V41_EMBED_NVME: " + err);
+    fprintf(stderr, "[engine] embed.weight from %s @%llu (O_DIRECT row store, LRU %d rows = %.1f MiB); arena skips %.2f GiB\n",
+            path.c_str(), (unsigned long long)off, lru, r->lru_bytes() / 1048576.0, (double)VOCAB * DIM * 2 / 1073741824.0);
+    return r;
 }
 
 void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
@@ -545,6 +631,7 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
             if (d != std::string::npos && ov_bases.count(n.substr(0, d))) return false;
         }
         if (n.find(".engram.embed.") != std::string::npos) return false;        // row store
+        if (o.embed_nvme && n == "embed.weight") return false;                  // DS-2 (a): EmbedRowStore
         if (n.compare(0, 7, "vision.") == 0 || n.compare(0, 8, "aligner.") == 0) return false;
         if (n.compare(0, 4, "mtp.") == 0) return false;                         // DSpark: not wired yet
         if (n.compare(0, 7, "layers.") == 0) {
@@ -553,7 +640,21 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
         }
         return o.embed_head;                                                    // embed, head, norm, image_*
     };
-    m.store.reset(new Store(dir, want));
+    Store::Drops drops;
+    if (!o.demote_json.empty()) {                         // C2-384 V41_DEMOTE (lf_demote.h): validated against the build
+        if (getenv("V41_D2_SIDECAR")) throw std::runtime_error("V41_DEMOTE cannot be combined with V41_D2_SIDECAR");
+        std::string tj;
+        try { tj = st::read_file(dir + "/thor.json"); } catch (...) {}
+        auto P = std::make_shared<lfd::Plan>(lfd::load(o.demote_json, dir, tj));
+        for (auto it = P->layers.begin(); it != P->layers.end();)
+            it = (it->first < o.layer_lo || it->first > o.layer_hi) ? P->layers.erase(it) : std::next(it);
+        drops = P->drops();
+        m.demote = P;
+        fprintf(stderr, "[engine] V41_DEMOTE %s: %d resident D2 IQ1_M experts over %zu layers not loaded (%.2f GiB), served by "
+                        "lazy-fill from the layer files (list %s)\n", o.demote_json.c_str(), P->total(), P->layers.size(),
+                (double)P->total() * 3 * lfd::PART / 1073741824.0, P->list_sha256.substr(0, 12).c_str());
+    }
+    m.store.reset(new Store(dir, want, nullptr, drops.empty() ? nullptr : &drops));
     if (!m.store->thor_json().empty()) {
         // thor_format.md obligation 2: the build must be for the keep-set this server is configured for
         const auto j = nlohmann::json::parse(m.store->thor_json());
@@ -586,7 +687,8 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
     m.layers.assign(N_LAYERS, LayerW{}); m.loaded.assign(N_LAYERS, false);
     for (int L = o.layer_lo; L <= o.layer_hi; ++L) { bind_layer(m, L, o.mxfp4_hw); m.loaded[L] = true; }
     if (o.embed_head) {
-        m.embed = m.store->p<uint16_t>("embed.weight");
+        if (o.embed_nvme) m.embnv = open_embed_rows(dir, m.store->thor_json());
+        else m.embed = m.store->p<uint16_t>("embed.weight");
         m.head = m.store->p<uint16_t>("head.weight");
         // coalesced head GEMV (DecBF16P): 117 -> 221 GB/s in bench_dense, bitwise equal logits
         if (!getenv("V41_HEAD_NOPERM")) { v41k::bf16_permute(const_cast<uint16_t*>(m.head), VOCAB, DIM, 0); CK(cudaDeviceSynchronize()); }
@@ -597,6 +699,7 @@ void load_model(Model& m, const std::string& dir, const LoadOpts& o) {
 // =========================================================================== state
 State::~State() {
     for (void* p : allocs) cudaFree(p);
+    for (void* p : host_allocs) cudaFreeHost(p);
     if (ev_fork) cudaEventDestroy(ev_fork);
     if (ev_join) cudaEventDestroy(ev_join);
     if (side) cudaStreamDestroy(side);
@@ -832,7 +935,65 @@ static int budget_e(const LayerW& w) {
     return gate_e(w);
 }
 // MoE.forward: router (bias_vl on image rows), routed experts in ascending order, + shared
+// C2 lazy-fill flags (Engram's graph pattern): wait for this layer's slots, re-arm; after the routed experts: done
+static void lf_wait(const LayerW& w, cudaStream_t st) {
+    if (!w.lf_ready) return;
+    cuStreamWaitValue32((CUstream)st, (CUdeviceptr)w.lf_ready, 1, CU_STREAM_WAIT_VALUE_EQ);
+    cuStreamWriteValue32((CUstream)st, (CUdeviceptr)w.lf_ready, 0, CU_STREAM_WRITE_VALUE_DEFAULT);
+}
+static void lf_done(const LayerW& w, cudaStream_t st) {
+    if (w.lf_done) cuStreamWriteValue32((CUstream)st, (CUdeviceptr)w.lf_done, 1, CU_STREAM_WRITE_VALUE_DEFAULT);
+}
+// C2-384: a layer the forward skips still ticks the SYNC handshake (req 2 = no rows, the host does not ack)
+static void lf_skip(const LayerW& w, cudaStream_t st) {
+    if (w.lf_sync) cuStreamWriteValue32((CUstream)st, (CUdeviceptr)w.lf_req, 2, CU_STREAM_WRITE_VALUE_DEFAULT);
+}
+// SYNC: pick (m, k) -> the live slot of its gate row (the router's ring entry, head already advanced by M) + its key
+__global__ static void k_lf_remap(int* iout, int* pkey, const int* ring, const int* head, int cap, int M, int topk,
+                                  const int* live, const int* tkey, int nres) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= M * topk) return;
+    const int m = i / topk, k = i - m * topk;
+    const int base = (int)((((long)*(volatile const int*)head - M) % cap + cap) % cap);
+    const int row = ((volatile const int*)ring)[(size_t)((base + m) % cap) * topk + k];
+    const int sl = ((volatile const int*)live)[row];
+    const int ss = sl < 0 ? 0 : sl;                  // never < 0: the host acks only once every routed row is present
+    iout[i] = ss;
+    pkey[i] = ss < nres ? ss : ((volatile const int*)tkey)[ss];
+}
+// ASYNC: the routed slots (router output) -> their combine keys
+__global__ static void k_lf_keys(int* pkey, const int* iout, int n, const int* tkey, int nres) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    const int ss = iout[i];
+    pkey[i] = ss < nres ? ss : ((volatile const int*)tkey)[ss];
+}
+// between the router and the routed experts: returns the expert table to run with (pick_key set when lazy-fill is on)
+static v41k::ExpertTab lf_after_router(const LayerW& w, State& s, const Rows& R, const float* x, int M, cudaStream_t st) {
+    v41k::ExpertTab T = w.ex.tab;
+    if (!w.lf_pkey) return T;
+    const int topk = route_topk(), n = M * topk;
+    if (w.lf_sync) {
+        if (w.lf_next && M <= LF_LA_MAXM) {          // lookahead: next layer's router on this layer's FFN input
+            const LayerW& nx = *w.lf_next;
+            v41k::router(w.lf_la_w, w.lf_la_idx, x, nx.gate_w, nx.gate_bias, nx.gate_bias_vl, R.img, M, gate_e(nx), topk,
+                         ROUTE_SCALE, st, w.lf_la_scr, &w.lf_la_mask);
+        }
+        cuStreamWriteValue32((CUstream)st, (CUdeviceptr)w.lf_req, 1, CU_STREAM_WRITE_VALUE_DEFAULT);
+        cuStreamWaitValue32((CUstream)st, (CUdeviceptr)w.lf_ack, 1, CU_STREAM_WAIT_VALUE_EQ);
+        cuStreamWriteValue32((CUstream)st, (CUdeviceptr)w.lf_ack, 0, CU_STREAM_WRITE_VALUE_DEFAULT);
+        k_lf_remap<<<(n + 127) / 128, 128, 0, st>>>(s.ridx, w.lf_pkey, w.rmask.ring, w.rmask.head, w.rmask.cap, M, topk,
+                                                    w.lf_live, w.lf_tkey, w.lf_nres);
+    } else
+        k_lf_keys<<<(n + 127) / 128, 128, 0, st>>>(w.lf_pkey, s.ridx, n, w.lf_tkey, w.lf_nres);
+    T.pick_key = w.lf_pkey;
+    return T;
+}
+static void moe_(const LayerW& w, State& s, const Rows& R, const float* x, float* out, cudaStream_t st, bool xq_ready);
 static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float* out, cudaStream_t st, bool xq_ready = false) {
+    lf_wait(w, st);
+    moe_(w, s, R, x, out, st, xq_ready);
+    lf_done(w, st);
+}
+static void moe_(const LayerW& w, State& s, const Rows& R, const float* x, float* out, cudaStream_t st, bool xq_ready) {
     const int M = R.M;
     if (s.side) {                                    // shared expert concurrently with the router and routed experts
         if (!xq_ready) v41k::act_quant_fp8(s.xq, s.xs, x, M, DIM, st);
@@ -843,14 +1004,15 @@ static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float*
                      w.rmask.slot_of ? &w.rmask : nullptr);
         if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, budget_e(w), route_topk(), s.route_budget, ROUTE_SCALE, st);
         route_dump(w.L, s.ridx, M, st);
+        const v41k::ExpertTab T = lf_after_router(w, s, R, x, M, st);   // C2-384 (no-op when lazy-fill is off)
         // A3e (default on, V41_COMBINE_ADD=0 disables; q8: ids identical, AR +0.8%): the combine adds the shared expert itself -- no memset, no add launch
         static const bool cadd = [] { const char* e = getenv("V41_COMBINE_ADD"); return !(e && *e == '0'); }();
         if (cadd) {
-            v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, w.ex.tab, M, route_topk(), s.moe_scratch, st, s.sh_o, s.ev_join);
+            v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, T, M, route_topk(), s.moe_scratch, st, s.sh_o, s.ev_join);
             return;
         }
         cudaMemsetAsync(out, 0, (size_t)M * DIM * 4, st);
-        v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, w.ex.tab, M, route_topk(), s.moe_scratch, st);
+        v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, T, M, route_topk(), s.moe_scratch, st);
         CK(cudaStreamWaitEvent(st, s.ev_join, 0));
         v41k::add_bf16(out, s.sh_o, (size_t)M * DIM, st);
         return;
@@ -859,9 +1021,10 @@ static void moe(const LayerW& w, State& s, const Rows& R, const float* x, float*
                  w.rmask.slot_of ? &w.rmask : nullptr);
     if (s.route_budget) v41k::route_budget(s.rw, s.ridx, s.rscr, M, budget_e(w), route_topk(), s.route_budget, ROUTE_SCALE, st);
     route_dump(w.L, s.ridx, M, st);
+    const v41k::ExpertTab T = lf_after_router(w, s, R, x, M, st);       // C2-384 (no-op when lazy-fill is off)
     if (!xq_ready) v41k::act_quant_fp8(s.xq, s.xs, x, M, DIM, st);
     cudaMemsetAsync(out, 0, (size_t)M * DIM * 4, st);
-    v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, w.ex.tab, M, route_topk(), s.moe_scratch, st);
+    v41k::moe_routed(out, s.xq, s.xs, s.rw, s.ridx, T, M, route_topk(), s.moe_scratch, st);
     v41k::moe_shared_add(out, s.xq, s.xs, w.sh_w1, w.sh_w1s, w.sh_w3, w.sh_w3s, w.sh_w2, w.sh_w2s, M, s.moe_scratch, st);
 }
 
@@ -930,7 +1093,7 @@ int forward_layers(const Model& m, State& s, int lo, int hi, int M, int prompt_e
             const int first = prompt_end - dec_span(L) - dec_margin;        // oldest position L must see
             r0 = std::max(r0, std::min(M, first - pos0));
         }
-        if (r0 >= M) continue;
+        if (r0 >= M) { lf_wait(m.layers[L], st); lf_skip(m.layers[L], st); lf_done(m.layers[L], st); continue; }   // lazy-fill: a skipped layer still ticks
         Rows R{M - r0, r0, s.d_pos + r0, s.d_ids + r0, s.d_img + r0, s.d_noimg + r0,
                s.h + (size_t)r0 * HC_DIM, s.pre + (size_t)r0 * 4};
         // A9 cross-layer fusion: decode / verify rows only (prompt_end == 0: the rows never shrink), and not into
@@ -945,9 +1108,32 @@ int forward_layers(const Model& m, State& s, int lo, int hi, int M, int prompt_e
 
 __global__ static void k_noimg(uint8_t* o, const uint8_t* i, int M) { int t = threadIdx.x + blockIdx.x * blockDim.x; if (t < M) o[t] = !i[t]; }
 void embed_rows(const Model& m, State& s, int M, cudaStream_t st) {
-    v41k::embed_expand(s.h, m.embed, s.d_ids, M, st);
+    if (m.embnv) {                                   // DS-2 (a): row m of the staging table, same bf16 bytes as embed[ids[m]]
+        if (!s.emb_stage) throw std::runtime_error("embed_rows: V41_EMBED_NVME without alloc_embed_stage");
+        v41k::embed_expand(s.h, s.emb_stage, s.d_iota, M, st);
+    } else
+        v41k::embed_expand(s.h, m.embed, s.d_ids, M, st);
     v41k::hc_identity_pre(s.pre, M, st);
     k_noimg<<<(M + 127) / 128, 128, 0, st>>>(s.d_noimg, s.d_img, M);
+}
+void alloc_embed_stage(const Model& m, State& s) {
+    if (!m.embnv || s.emb_stage) return;
+    const int R = s.max_rows;
+    s.emb_stage = dalloc<uint16_t>(s, (size_t)R * DIM);
+    s.d_iota = dalloc<int>(s, R);
+    std::vector<int> io(R);
+    for (int i = 0; i < R; ++i) io[i] = i;
+    CK(cudaMemcpy(s.d_iota, io.data(), (size_t)R * 4, cudaMemcpyHostToDevice));
+    CK(cudaHostAlloc(&s.h_emb, (size_t)R * DIM * 2, 0));
+    s.host_allocs.push_back(s.h_emb);
+}
+void embed_stage_rows(const Model& m, State& s, const int* ids, int n, cudaStream_t st) {
+    if (!m.embnv) return;
+    if (!s.emb_stage) throw std::runtime_error("embed_stage_rows: alloc_embed_stage first");
+    if (n > s.max_rows) throw std::runtime_error("embed_stage_rows: rows > max_rows");
+    std::string err;
+    if (!m.embnv->gather(ids, n, s.h_emb, &err)) throw std::runtime_error("V41_EMBED_NVME: " + err);
+    CK(cudaMemcpyAsync(s.emb_stage, s.h_emb, (size_t)n * DIM * 2, cudaMemcpyHostToDevice, st));
 }
 void head_row(const Model& m, State& s, int r, cudaStream_t st) {
     v41k::hc_collapse(s.x, s.h + (size_t)r * HC_DIM, s.pre + (size_t)r * 4, 1, st);
@@ -999,6 +1185,77 @@ void head_rows(const Model& m, State& s, int r0, int n, cudaStream_t st) {
     v41k::rmsnorm(s.x, s.x, m.norm, n, DIM, NORM_EPS, st);
     v41k::bf16_linear(s.logits, s.x, m.head, n, VOCAB, DIM, false, st);
     for (int r = 0; r < n; ++r) v41k::argmax(s.d_argmax + r, s.logits + (size_t)r * VOCAB, VOCAB, st);
+}
+
+void lazy_extend_layer(LayerW& w, int k, const uint8_t* slots_dev, size_t part) {
+    Experts& ex = w.ex;
+    const int S = ex.n_routed, S2 = S + k;
+    if (!w.gate_rows || !w.rmask.slot_of) throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + " has no resident mask");
+    if (ex.tab.n_pools < 1) throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + " is not pooled");
+    v41k::ExpertPool& Pl = ex.tab.pools[ex.tab.n_pools - 1];
+    const int iq1m = d2_fmt_id("D2_IQ1_M");
+    if (Pl.hi != S || Pl.fmt13 != v41k::ExpertFmt::D2 || Pl.fmt2 != v41k::ExpertFmt::D2 || Pl.bits13 != iq1m || Pl.bits2 != iq1m)
+        throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + "'s last pool is not D2 IQ1_M ending at n_slots");
+    if (part != v41k::d2_bytes_of(iq1m, MOE_INTER, DIM) || part != v41k::d2_bytes_of(iq1m, DIM, MOE_INTER))
+        throw std::runtime_error("lazy-fill: record part bytes do not match D2 IQ1_M");
+    std::vector<const void*> old(9 * (size_t)S), tab(9 * (size_t)S2, nullptr);
+    CK(cudaMemcpy(old.data(), ex.dev_tables, old.size() * sizeof(void*), cudaMemcpyDeviceToHost));
+    for (int t = 0; t < 9; ++t) for (int e = 0; e < S; ++e) tab[(size_t)t * S2 + e] = old[(size_t)t * S + e];
+    for (int j = 0; j < k; ++j) {
+        const uint8_t* b = slots_dev + (size_t)j * 3 * part;
+        tab[0 * (size_t)S2 + S + j] = b;              // w1
+        tab[2 * (size_t)S2 + S + j] = b + part;       // w3
+        tab[4 * (size_t)S2 + S + j] = b + 2 * part;   // w2
+    }
+    void* nt = nullptr;
+    CK(cudaMalloc(&nt, tab.size() * sizeof(void*)));
+    CK(cudaMemcpy(nt, tab.data(), tab.size() * sizeof(void*), cudaMemcpyHostToDevice));
+    ex.dev_tables = nt;                              // the old table stays allocated (graphs are captured after this)
+    const uint8_t* const* T = (const uint8_t* const*)nt;
+    ex.tab.w1 = T; ex.tab.w1s = T + S2; ex.tab.w3 = T + 2 * S2; ex.tab.w3s = T + 3 * S2; ex.tab.w2 = T + 4 * S2; ex.tab.w2s = T + 5 * S2;
+    ex.tab.w1b = T + 6 * S2; ex.tab.w3b = T + 7 * S2; ex.tab.w2b = T + 8 * S2;
+    Pl.hi = S2;
+    ex.n_routed = S2;
+}
+void lazy_extend_layer2(LayerW& w, int k, const uint8_t* slots_dev, int nspill, const uint8_t* spill_dev, size_t part) {
+    // the extended tables point slots S .. S+k-1 at this layer's arena, S+k .. S+k+nspill-1 at the shared spill arena
+    Experts& ex = w.ex;
+    const int S = ex.n_routed, n = k + nspill, S2 = S + n;
+    if (n <= 0) return;
+    if (!w.gate_rows || !w.rmask.slot_of) throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + " has no resident mask");
+    if (ex.tab.n_pools < 1) throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + " is not pooled");
+    v41k::ExpertPool& Pl = ex.tab.pools[ex.tab.n_pools - 1];
+    const int iq1m = d2_fmt_id("D2_IQ1_M");
+    if (Pl.hi != S || Pl.fmt13 != v41k::ExpertFmt::D2 || Pl.fmt2 != v41k::ExpertFmt::D2 || Pl.bits13 != iq1m || Pl.bits2 != iq1m)
+        throw std::runtime_error("lazy-fill: layer " + std::to_string(w.L) + "'s last pool is not D2 IQ1_M ending at n_slots");
+    if (part != v41k::d2_bytes_of(iq1m, MOE_INTER, DIM) || part != v41k::d2_bytes_of(iq1m, DIM, MOE_INTER))
+        throw std::runtime_error("lazy-fill: record part bytes do not match D2 IQ1_M");
+    std::vector<const void*> old(9 * (size_t)S), tab(9 * (size_t)S2, nullptr);
+    CK(cudaMemcpy(old.data(), ex.dev_tables, old.size() * sizeof(void*), cudaMemcpyDeviceToHost));
+    for (int t = 0; t < 9; ++t) for (int e = 0; e < S; ++e) tab[(size_t)t * S2 + e] = old[(size_t)t * S + e];
+    for (int j = 0; j < n; ++j) {
+        const uint8_t* b = j < k ? slots_dev + (size_t)j * 3 * part : spill_dev + (size_t)(j - k) * 3 * part;
+        tab[0 * (size_t)S2 + S + j] = b;              // w1
+        tab[2 * (size_t)S2 + S + j] = b + part;       // w3
+        tab[4 * (size_t)S2 + S + j] = b + 2 * part;   // w2
+    }
+    void* nt = nullptr;
+    CK(cudaMalloc(&nt, tab.size() * sizeof(void*)));
+    CK(cudaMemcpy(nt, tab.data(), tab.size() * sizeof(void*), cudaMemcpyHostToDevice));
+    CK(cudaDeviceSynchronize());                     // cuda-d2d-memcpy-stream-race: the table is complete before any stream reads it
+    ex.dev_tables = nt;
+    const uint8_t* const* T = (const uint8_t* const*)nt;
+    ex.tab.w1 = T; ex.tab.w1s = T + S2; ex.tab.w3 = T + 2 * S2; ex.tab.w3s = T + 3 * S2; ex.tab.w2 = T + 4 * S2; ex.tab.w2s = T + 5 * S2;
+    ex.tab.w1b = T + 6 * S2; ex.tab.w3b = T + 7 * S2; ex.tab.w2b = T + 8 * S2;
+    Pl.hi = S2;
+    ex.n_routed = S2;
+}
+void slot_ptrs(const LayerW& w, int slot, const uint8_t* out[3]) {
+    const int S = w.ex.n_routed;
+    const void* p[3];
+    for (int j = 0; j < 3; ++j)
+        CK(cudaMemcpy(&p[j], (const char*)w.ex.dev_tables + ((size_t)(2 * j) * S + slot) * sizeof(void*), sizeof(void*), cudaMemcpyDeviceToHost));
+    for (int j = 0; j < 3; ++j) out[j] = (const uint8_t*)p[j];
 }
 
 void rollback_state(State& s, int row, int pos, cudaStream_t st) {

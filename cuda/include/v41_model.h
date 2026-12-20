@@ -7,6 +7,7 @@
 #include "v41_config.h"
 #include "v41_kernels.h"
 #include "engram_store.h"
+#include "embed_store.h"
 #include "safetensors.h"
 #include <cstdint>
 #include <functional>
@@ -16,19 +17,26 @@
 #include <vector>
 #include <cuda_runtime.h>
 
+namespace lfd { struct Plan; }        // lf_demote.h (V41_DEMOTE)
+
 namespace v41m {
 
 // --------------------------------------------------------------------------- weights
 // Selective loader: pread each wanted tensor into ONE cudaMallocManaged arena (preferred location =
 // device, prefetched), never mmap-faulting the data. Skips the Engram tables (row store), vision,
 // and whatever `want` rejects. Partial checkpoints (missing shards) are tolerated: has() says.
-struct DevT { const void* p = nullptr; std::string dtype; std::vector<int64_t> shape; size_t nbytes = 0; };
+struct DevT { const void* p = nullptr; std::string dtype; std::vector<int64_t> shape; size_t nbytes = 0;
+              // V41_DEMOTE (lf_demote.h): a stacked tensor loaded without some of its dim-0 rows. shape / nbytes stay the
+              // file's; pos[i] = row i's position in the compacted device bytes, -1 = not loaded. Empty = every row.
+              std::vector<int> pos; };
 class Store {
 public:
     using Filter = std::function<bool(const std::string&)>;
     // rename(file, tensor) -> stored name (default: the tensor name); used to prefix per-layer overlay files
     using Rename = std::function<std::string(const std::string&, const std::string&)>;
-    Store(const std::string& dir, const Filter& want, const Rename& rename = nullptr);
+    // drop: stacked tensor name -> sorted dim-0 rows NOT to load (V41_DEMOTE); null = load every row
+    using Drops = std::unordered_map<std::string, std::vector<int>>;
+    Store(const std::string& dir, const Filter& want, const Rename& rename = nullptr, const Drops* drop = nullptr);
     ~Store();
     bool has(const std::string& n) const { return t_.count(n) > 0; }
     const DevT& get(const std::string& n) const;
@@ -73,6 +81,19 @@ struct LayerW {
     int gate_rows = 0;
     v41k::RouteMask rmask;
     bool slots_are_rows = true;          // slot_of[r] is r or -1: route_budget (scores indexed by row) stays valid
+    // C2 lazy-fill (v41_lazy.h): flags in mapped host memory. Before the router the stream waits lf_ready == 1 and
+    // re-arms it (0); after the routed experts it writes lf_done = 1. null = lazy-fill off (no code path change).
+    uint32_t* lf_ready = nullptr; uint32_t* lf_done = nullptr;
+    // C2-384 (v41_lazy.h). Both modes: per-pick combine keys (lf_pkey, device [MAX rows x topk]) from the mapped tail-slot
+    // key table lf_tkey [n_slots] (resident slot s -> s; tail slot -> n_res + tail rank of the row it holds).
+    // SYNC (lf_sync): after the router the stream writes lf_req = 1, waits lf_ack == 1 (the host has made every routed
+    // tail row present: cache slot or shared spill slot) and re-arms it, then k_lf_remap maps each pick's gate row
+    // (telemetry ring) to its live slot (lf_live, mapped [E]). A layer the forward skips writes lf_req = 2 (no ack).
+    // Lookahead (SYNC, M <= LF_LA_MAXM): layer lf_next's router on this layer's FFN input -> lf_la_mask.ring (prefetch).
+    int* lf_pkey = nullptr; const int* lf_tkey = nullptr; int lf_nres = 0;
+    bool lf_sync = false; uint32_t* lf_req = nullptr; uint32_t* lf_ack = nullptr; const int* lf_live = nullptr;
+    const LayerW* lf_next = nullptr; v41k::RouteMask lf_la_mask; float* lf_la_w = nullptr; int* lf_la_idx = nullptr;
+    float* lf_la_scr = nullptr;
     const uint8_t *sh_w1 = nullptr, *sh_w1s = nullptr, *sh_w2 = nullptr, *sh_w2s = nullptr, *sh_w3 = nullptr, *sh_w3s = nullptr;
     const uint8_t *eg_wkv = nullptr, *eg_wkv_s = nullptr; const uint16_t *eg_q = nullptr, *eg_k = nullptr;
 };
@@ -87,9 +108,14 @@ struct Model {
     std::vector<LayerW> layers;          // index = layer id; only `loaded` ones are valid
     std::vector<bool> loaded;
     const uint16_t *embed = nullptr, *head = nullptr, *norm = nullptr;
+    // DS-2 (a) V41_EMBED_NVME=1 (LoadOpts::embed_nvme): embed.weight is NOT in the arena (embed stays null); rows come
+    // from this store through a fixed device staging table (State::emb_stage, filled by embed_stage_rows before launch)
+    std::shared_ptr<EmbedRowStore> embnv;
     uint8_t *head4 = nullptr, *head4s = nullptr; float head4g = 0.f;   // NVFP4 copy of head (enable_head2; the drafter shares it)
     std::string quant_format = "mxfp4";
     int n_routed = 0;
+    // C2-384 V41_DEMOTE (lf_demote.h): resident D2 IQ1_M experts not uploaded, served by lazy-fill from the layer files
+    std::shared_ptr<const lfd::Plan> demote;
 };
 struct LoadOpts {
     int layer_lo = 0, layer_hi = v41::N_LAYERS - 1;  // inclusive range of blocks to load
@@ -97,6 +123,8 @@ struct LoadOpts {
     bool mxfp4_hw = true;               // MXFP4 via cvt.rn.f16x2.e2m1x2 (false: bit-construct path)
     std::string keepset_sha256;         // thor-v1 builds: must equal thor.json keepset_sha256 (fatal otherwise)
     std::string overlay_dir;            // thor-overlay-nvfp4 dir (L00..L39.safetensors): replaces those FP8 dense weights
+    bool embed_nvme = false;            // DS-2 (a): serve embed.weight rows from the file (Model::embnv), not the arena
+    std::string demote_json;            // C2-384 V41_DEMOTE: demote list (lf_demote.h); needs lazy-fill to serve the rows
 };
 // Throws std::runtime_error with the missing tensor's name on a layout mismatch.
 void load_model(Model& m, const std::string& dir, const LoadOpts& o);
@@ -104,6 +132,14 @@ void bind_layer(Model& m, int L, bool mxfp4_hw);
 // Routed experts under a tensor prefix (decoder layers and the DSpark mtp blocks share it). qtype_of
 // names a stacked tensor's qtype (thor.json / s11 head.json); empty function = per-expert HF layout
 // only. inter = the experts' intermediate size. Returns the expert count; throws on a layout mismatch.
+// C2 lazy-fill: append k tail slots to a pooled layer's expert tables (slots n_routed .. n_routed+k-1, D2 IQ1_M like
+// the last pool, which must be D2 IQ1_M and is extended). slots_dev: k records of 3 x part bytes (w1 | w3 | w2).
+void lazy_extend_layer(LayerW& w, int k, const uint8_t* slots_dev, size_t part);
+// C2-384: k cache slots (this layer's arena) then nspill spill slots (one arena shared by every layer, SYNC only)
+void lazy_extend_layer2(LayerW& w, int k, const uint8_t* slots_dev, int nspill, const uint8_t* spill_dev, size_t part);
+static constexpr int LF_LA_MAXM = 8;     // lookahead router rows (decode / verify widths only)
+// device pointers of a slot's w1 / w3 / w2 (selftest relocation reads the build's bytes through them)
+void slot_ptrs(const LayerW& w, int slot, const uint8_t* out[3]);
 int bind_experts(const Store& S, const std::string& ep, const std::function<std::string(const std::string&)>& qtype_of,
                  bool mxfp4_hw, int inter, Experts& ex);
 
@@ -155,7 +191,12 @@ struct State {
     cudaStream_t kvs = nullptr; cudaEvent_t ev_kf = nullptr, ev_kj = nullptr;   // attention KV branch (V41_KV_OVERLAP)
     uint8_t* xq2 = nullptr; float* xs2 = nullptr;     // act_quant(qr) for the q branch while kvs reads xq
     float* sh_o = nullptr; void* sh_scratch = nullptr;
+    // DS-2 (a), Model::embnv only (null otherwise): the rows of THIS call's ids in call order, [max_rows, DIM] bf16,
+    // and an identity index 0..max_rows-1, so the captured embed kernel reads row slot m, never a token id
+    uint16_t* emb_stage = nullptr; int* d_iota = nullptr;
+    uint16_t* h_emb = nullptr;                        // pinned host staging, [max_rows, DIM] bf16
     std::vector<void*> allocs;
+    std::vector<void*> host_allocs;                   // cudaFreeHost'd in ~State
     size_t bytes = 0;
     State() = default;
     // owns its device buffers (freed in ~State): move-only, or a copy's destructor frees the original's
@@ -189,8 +230,14 @@ using LayerHook = std::function<void(int L, const float* h, const float* pre_mix
 // to dec_margin rows before prompt_end still finds valid window KV at every decoder layer.
 int forward_layers(const Model& m, State& s, int lo, int hi, int M, int prompt_end, int pos0, const Engram& eg,
                    cudaStream_t st, const LayerHook& hook = nullptr, int dec_margin = 0);
-// embed rows -> s.h (4 copies), identity pre-mix
+// embed rows -> s.h (4 copies), identity pre-mix. With m.embnv the rows are read from s.emb_stage (row m = call row m),
+// which embed_stage_rows must have filled for these M ids before the launch.
 void embed_rows(const Model& m, State& s, int M, cudaStream_t st);
+// DS-2 (a): allocate s.emb_stage / d_iota / h_emb (after alloc_state; before any graph capture). No-op without m.embnv.
+void alloc_embed_stage(const Model& m, State& s);
+// DS-2 (a): rows of ids[0..n) -> s.emb_stage[0..n) (host gather + one async H2D copy on st). The caller must have
+// synchronised st since the previous call (s.h_emb is reused). No-op without m.embnv. Throws on an I/O error.
+void embed_stage_rows(const Model& m, State& s, const int* ids, int n, cudaStream_t st);
 // final collapse + norm + head for row r -> s.logits [129280] fp32
 void head_row(const Model& m, State& s, int r, cudaStream_t st);
 // S11: sampled two-stage head (enable_head2_sample first): logits rows r0..r0+n-1 exact within *d_h2delta of

@@ -14,6 +14,7 @@
 #include "v41_kq_fast.cuh"
 #include "v41_kq_mma.cuh"
 #include "v41_d2_pool.cuh"
+#include "lf_order.h"
 #include <cub/block/block_scan.cuh>
 #include <cub/block/block_radix_sort.cuh>
 #include <cstdio>
@@ -590,16 +591,14 @@ void rht_rows(float* out, const float* x, const uint8_t* sign, int M, int K, cud
 
 // combine: y[m] += sum over this token's slots in ascending expert order of down[pair]
 // add (A3e): y = bf16(routed + add[i]), y not read -- the memset + k_add_bf16 that followed, bit for bit
+// pkey (C2-384, lazy-fill only): per-pick ORDER KEY [M, topk] (lf_order.h: canonical, independent of the tail slot an
+// expert occupies); null = ascending slot, the legacy order bit for bit
 __global__ void k_combine(float* y, const float* down, const int* idx, const int* inv, int M, int topk, const float* gain,
-                          const float* add) {
+                          const float* add, const int* pkey) {
     size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; if (i >= (size_t)M * v41::DIM) return;
     const int m = (int)(i / v41::DIM), d = (int)(i % v41::DIM);
     int e[16], p[16];
-    for (int j = 0; j < topk; ++j) {
-        int ej = idx[m * topk + j], pj = inv[m * topk + j], k = j;
-        while (k > 0 && e[k - 1] > ej) { e[k] = e[k - 1]; p[k] = p[k - 1]; --k; }
-        e[k] = ej; p[k] = pj;
-    }
+    lf::combine_order(idx + m * topk, inv + m * topk, pkey ? pkey + m * topk : nullptr, topk, e, p);
     float s = add ? 0.f : y[i];
     for (int j = 0; j < topk; ++j) s += down[(size_t)p[j] * v41::DIM + d];
     s = gain ? s * *gain : s;             // y is zeroed by the caller: s is the routed sum
@@ -998,7 +997,7 @@ void moe_routed(float* y, const uint8_t* xq, const float* xs, const float* w, co
                           grid_y(T.pools[p]), pmt, st);
         const size_t n = (size_t)M * v41::DIM;
         if (add_ready) cudaStreamWaitEvent(st, add_ready, 0);
-        k_combine<<<(unsigned)((n + 255) / 256), 256, 0, st>>>(y, down, idx, inv, M, topk, T.heal_gain, add);
+        k_combine<<<(unsigned)((n + 255) / 256), 256, 0, st>>>(y, down, idx, inv, M, topk, T.heal_gain, add, T.pick_key);
         return;
     }
     // k_kqm for the small units (cnt < kqt_min), k_kqt for the rest
@@ -1055,7 +1054,7 @@ void moe_routed(float* y, const uint8_t* xq, const float* xs, const float* w, co
     } else dispatch_pass(1, T, down, v41::DIM, A, true, units, nu, ptok, v41::DIM, v41::MOE_INTER, P, mt, st);
     size_t n = (size_t)M * v41::DIM;
     if (add_ready) cudaStreamWaitEvent(st, add_ready, 0);
-    k_combine<<<(unsigned)((n + 255) / 256), 256, 0, st>>>(y, down, idx, inv, M, topk, T.heal_gain, add);
+    k_combine<<<(unsigned)((n + 255) / 256), 256, 0, st>>>(y, down, idx, inv, M, topk, T.heal_gain, add, T.pick_key);
 }
 
 // Shared expert: fp8 linears (32x32 blocks). moe_shared: o = shared(x) (o may be null: then it lives

@@ -188,6 +188,7 @@ struct ExpertTab {
     bool kq_mma = false;                            // KQ 2/3 matrices in kq_mma_repack layout (k_kqm only)
     bool kq_soa = false;                            // KQ 2/3 matrices reordered by kq_soa_repack (fast kernel only)
     const float* heal_gain = nullptr;               // thor-v1 arm B `ffn.heal_gain` [1]: routed sum x gain
+    const int* pick_key = nullptr;                  // C2-384 lazy-fill: per-pick combine order key [M, topk] (lf_order.h); null = slot order
     const uint8_t* const* w2 = nullptr;
     const uint8_t* const* w2s = nullptr;
     const float* const* lut = nullptr;              // LUT fmt: [E] -> 16 floats (w13 then w2: 2x16)

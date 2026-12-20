@@ -7,16 +7,17 @@ This repository holds the whole pipeline behind it: calibration corpus, expert s
 quantization, a Thor-native weight format, a pure-CUDA inference server, the GGUF conversion for our llama.cpp fork,
 and the record of every gate and decision.
 
-## Latest release: DeepSeek-V4.1-Flash-1214 · 128 GB · 312E (2026-12-16)
+## Latest release: DeepSeek-V4.1-Flash-1214 · 128 GB · 384E and 312E (December 2026)
 
 | Artifact | What it is |
 |---|---|
 | [**DeepSeek-V4.1-Flash-1214-128GB-312E-Thor**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-Thor) | Thor-native build for the CUDA engine in [`cuda/`](cuda/): 108.3 GiB of weights plus a 3.42 GiB NVFP4 dense overlay. The fast path |
 | [**DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-312E-IQ1M-GGUF) | The same weights as a 104.8 GB GGUF in 6 shards, with the vision projector (mmproj) and an optional DSpark drafter |
 | [llama.cpp fork](https://github.com/patrickbdevaney/llama.cpp/tree/deepseek-v4.1-reap-thor), branch `deepseek-v4.1-reap-thor`, tag [`v41-1214-u312`](https://github.com/patrickbdevaney/llama.cpp/tree/v41-1214-u312) | Needed for the GGUF. Stock llama.cpp, Ollama and LM Studio cannot load it |
-| `DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` | **Coming, not released.** All 384 experts per layer, the pruned ones read from NVMe |
+| [**DeepSeek-V4.1-Flash-1214-128GB-384E-Thor**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-Thor) | The 312E build plus the 72 pruned experts per layer, read from NVMe on demand. Closer to the base model (top-32 KL 0.652 vs 0.751), 4% to 11% slower. Same engine: `cuda/start.sh` detects it. Result: [`docs/levers/C2_384_R16_RESULT.md`](docs/levers/C2_384_R16_RESULT.md) |
+| [**DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF**](https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF) | All 384 experts per layer for our llama.cpp fork, branch [`v41-384-tiered`](https://github.com/patrickbdevaney/llama.cpp/tree/v41-384-tiered) |
 
-**How it fits in 128 GB:**
+**How 312E fits in 128 GB:**
 
 - **312 of 384 routed experts per layer**, chosen by per-domain saliency (routing mass and output norm) and a solver
   that sets the keep-set and each expert's precision together at a fixed byte budget.
@@ -131,7 +132,8 @@ in this order, each detached (`systemd-run --user` or `setsid`).
 - The G-KL row list is [`docs/r1214/inputs/gkl_rows.json`](docs/r1214/inputs/gkl_rows.json); copy it to
   `$V41_WORK_ROOT/1214/gates/` before step 7.
 - The tail step of the build sweep (the 72 pruned experts per layer, for the 384E release) needs
-  `ops/c2/tail_nvme.py`, which ships with that release; without it the sweep skips the step.
+  [`ops/c2/tail_nvme.py`](ops/c2/tail_nvme.py). [`ops/c2/c384_demote.py`](ops/c2/c384_demote.py) then picks the 15 experts per
+  layer that move from memory to NVMe.
 - Steps 8 and 10 upload to our Hugging Face account and push a tag to our fork. They are here as the record of how the
   release was audited and verified; point them at your own repos before running them.
 

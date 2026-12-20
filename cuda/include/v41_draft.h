@@ -68,6 +68,10 @@ struct Drafter {
     float *logits = nullptr, *mk_e = nullptr, *mk_bias = nullptr;
     // NVFP4 copy of the main head for drafting (default; V41_DRAFT_HEAD_FP4=0 drafts with the bf16 head)
     uint8_t *head4 = nullptr, *head4s = nullptr; float head4g = 0.f;
+    // DS-2 (a), Model::embnv only: the draft's embedding rows [2, DIM] bf16 (row 0 the committed token, staged per draft
+    // by draft_stage_tok; row 1 DSPARK_NOISE_TID, staged once) and the fixed slot index [NB] = {0, 1, 1, 1, 1}
+    uint16_t* emb_stage = nullptr; int* d_eidx = nullptr; uint16_t* h_emb = nullptr;
+    std::vector<void*> host_allocs;      // cudaFreeHost'd in ~Drafter
     std::vector<void*> allocs;
     size_t bytes = 0;
     ~Drafter();
@@ -80,6 +84,12 @@ void alloc_drafter(Drafter& D, int max_rows);
 // Quantize the model's head to NVFP4 for the draft (acceptance only; verify is bf16). V41_DRAFT_HEAD_FP4=0: off
 void prepare_draft_head(const Model& m, Drafter& D, cudaStream_t st);
 void reset_drafter(Drafter& D, cudaStream_t st);
+// DS-2 (a): with m.embnv, allocate the draft's embedding staging and stage the noise row (after alloc_drafter, before
+// any capture). No-op otherwise.
+void alloc_draft_embed(const Model& m, Drafter& D, cudaStream_t st);
+// DS-2 (a): with m.embnv, the committed token's row -> D.emb_stage row 0 (host gather + async H2D on st). The caller
+// must have synchronised st since the previous call (D.h_emb is reused). No-op otherwise.
+void draft_stage_tok(const Model& m, Drafter& D, int tok, cudaStream_t st);
 // A LayerHook for forward_layers over `M_total` rows: records the taps (after layers 36, 37, 38) and,
 // after layer 38, writes main_kv of every row the call ran at layer 38 into the three window rings.
 LayerHook tap_hook(Drafter& D, State& s, int M_total);

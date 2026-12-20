@@ -121,7 +121,7 @@ __global__ static void k_add(float* y, const float* b, int n) {
 }
 
 // =========================================================================== load
-Drafter::~Drafter() { for (void* p : allocs) cudaFree(p); }
+Drafter::~Drafter() { for (void* p : allocs) cudaFree(p); for (void* p : host_allocs) cudaFreeHost(p); }
 
 void load_drafter(Drafter& D, const std::string& ckpt, const std::string& head_dir, bool hw) {
     std::string qtype;
@@ -285,6 +285,28 @@ void prepare_draft_head(const Model& m, Drafter& D, cudaStream_t st) {
     D.head4g = v41k::nvfp4_from_bf16(D.head4, D.head4s, m.head, VOCAB, DIM, v41k::bf16_permuted(m.head), st);
     printf("[draft] head NVFP4 copy for drafting: %.2f GiB, g %.3g\n", (double)VOCAB * DIM * (0.5 + 1.0 / 16) / (1 << 30), D.head4g);
 }
+void alloc_draft_embed(const Model& m, Drafter& D, cudaStream_t st) {
+    if (!m.embnv || D.emb_stage) return;
+    D.emb_stage = dal<uint16_t>(D, (size_t)2 * DIM);
+    D.d_eidx = dal<int>(D, NB);
+    int idx[NB];
+    for (int i = 0; i < NB; ++i) idx[i] = i == 0 ? 0 : 1;     // k_draft_inputs: ids = [tok, noise x (NB - 1)]
+    CK(cudaMemcpy(D.d_eidx, idx, sizeof idx, cudaMemcpyHostToDevice));
+    CK(cudaHostAlloc(&D.h_emb, (size_t)DIM * 2, 0));
+    D.host_allocs.push_back(D.h_emb);
+    const int noise = DSPARK_NOISE_TID;
+    std::string err;
+    if (!m.embnv->gather(&noise, 1, D.h_emb, &err)) throw std::runtime_error("V41_EMBED_NVME (draft noise row): " + err);
+    CK(cudaMemcpyAsync(D.emb_stage + DIM, D.h_emb, (size_t)DIM * 2, cudaMemcpyHostToDevice, st));
+    CK(cudaStreamSynchronize(st));
+}
+void draft_stage_tok(const Model& m, Drafter& D, int tok, cudaStream_t st) {
+    if (!m.embnv) return;
+    if (!D.emb_stage) throw std::runtime_error("draft_stage_tok: alloc_draft_embed first");
+    std::string err;
+    if (!m.embnv->gather(&tok, 1, D.h_emb, &err)) throw std::runtime_error("V41_EMBED_NVME (draft): " + err);
+    CK(cudaMemcpyAsync(D.emb_stage, D.h_emb, (size_t)DIM * 2, cudaMemcpyHostToDevice, st));
+}
 void reset_drafter(Drafter& D, cudaStream_t st) {
     for (int i = 0; i < N_MTP; ++i) cudaMemsetAsync(D.ring[i], 0, (size_t)Drafter::RING * HEAD_DIM * 4, st);
 }
@@ -383,7 +405,8 @@ __global__ static void k_draft_conf(float* conf, const float* l, const int* top)
 void draft_body(const Model& m, Drafter& D, cudaStream_t st, int K) {
     K = (K <= 0 || K > NB) ? NB : K;                     // slots the caller reads; the trunk always runs all NB
     k_draft_inputs<<<1, 32, 0, st>>>(D.d_ids, D.d_pos, D.d_out, D.d_anchor, D.d_tok);
-    v41k::embed_expand(D.h, m.embed, D.d_ids, NB, st);
+    if (m.embnv) v41k::embed_expand(D.h, D.emb_stage, D.d_eidx, NB, st);   // DS-2 (a): staged rows, same bytes
+    else v41k::embed_expand(D.h, m.embed, D.d_ids, NB, st);
     v41k::hc_identity_pre(D.pre, NB, st);
     for (int i = 0; i < N_MTP; ++i) dblock(D.b[i], i, D, st);
     // forward_head: hc_pre with the last FFN's mix, mtp.2.norm, the main head for every slot
@@ -402,6 +425,7 @@ void draft_body(const Model& m, Drafter& D, cudaStream_t st, int K) {
 }
 
 void draft(const Model& m, Drafter& D, int anchor_pos, int tok, cudaStream_t st) {
+    if (m.embnv) { CK(cudaStreamSynchronize(st)); draft_stage_tok(m, D, tok, st); }
     CK(cudaMemcpyAsync(D.d_anchor, &anchor_pos, 4, cudaMemcpyHostToDevice, st));
     CK(cudaMemcpyAsync(D.d_tok, &tok, 4, cudaMemcpyHostToDevice, st));
     draft_body(m, D, st, NB);

@@ -31,6 +31,8 @@
 // --chat-file F (ops/bench/heldout_prompts.jsonl): every line's prompt in one load -- greedy no-spec, then
 // each --spec-sweep K; per-prompt and per-domain tok/s and tok/verify, rows to --json. The held-out set
 // for acceptance and head-shortlist work; never the speed prompt.
+// --hold-after-load S (DS-2 RECLAIM-L, L6): load the engine, print "[v41] loaded ... MemAvailable", stay idle S
+// seconds (the driver drops caches and reads /proc/meminfo meanwhile), exit 0 without generating anything.
 #include "dsv4_engine.h"
 #include "v41_config.h"
 #include "encoding_dsv41.h"
@@ -64,7 +66,7 @@ int main(int argc, char** argv) {
     ec.seqmax = 8192; ec.ext_chunk = 1024;           // prefill chunk (8k, P8: 512 349, 1024 458 @ 1.97 GiB state, 2048 476 @ 3.76 GiB; ids identical)
     std::string prompt, chat, ids_arg, json_out, logits_out, score_in, score_out, score_nll, score_seqs, score_prompts, chat_file, trace_gen, trace_dir, route_trace, c1_test, image_path;
     bool thinking = false;
-    int n = 128, repeat = 1, consistency = 0;
+    int n = 128, repeat = 1, consistency = 0, hold_s = -1;
     std::vector<int> sweep;
     dsv4srv::GenParams gp;
     for (int i = 1; i < argc; ++i) {
@@ -94,6 +96,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") { gp.seed = strtoull(next().c_str(), nullptr, 10); gp.has_seed = true; }
         else if (a == "--repeat") repeat = atoi(next().c_str());
         else if (a == "--consistency") consistency = atoi(next().c_str());
+        else if (a == "--hold-after-load") hold_s = atoi(next().c_str());
         else if (a == "--json") json_out = next();
         else if (a == "--spec" || a == "--draft-depth") ec.spec_k = std::max(ec.spec_k, atoi(next().c_str()));
         else if (a == "--draft") ec.draft_dir = next();
@@ -155,6 +158,15 @@ int main(int argc, char** argv) {
 
     dsv4srv::Engine eng(ec);
     eng.load();
+    if (hold_s >= 0) {                                // DS-2 L6: idle after load, nothing generated
+        long kb = -1;
+        { std::ifstream mi("/proc/meminfo"); std::string k; long v; std::string u;
+          while (mi >> k >> v >> u) if (k == "MemAvailable:") { kb = v; break; } }
+        printf("[v41] loaded; MemAvailable %ld kB; holding %d s\n", kb, hold_s);
+        fflush(stdout);
+        sleep((unsigned)hold_s);
+        return 0;
+    }
     if (!route_trace.empty()) {                       // M3 probe: prefill every D2 trace seq with V41_ROUTE_DUMP set
         if (!getenv("V41_ROUTE_DUMP")) { fprintf(stderr, "--route-trace needs V41_ROUTE_DUMP=FILE\n"); return 2; }
         std::ifstream fk(route_trace + "/tokens.bin", std::ios::binary), fs(route_trace + "/seqs.jsonl");
@@ -352,7 +364,7 @@ int main(int argc, char** argv) {
                 dom_k[dom][k].first += ratio; dom_k[dom][k].second += g.tok_per_verify;
                 json kh = json::array();                    // rounds per realised width (adaptive K)
                 for (int w = 0; w < dsv4srv::SpecProfile::MAXW; ++w) { int c = 0; for (int a = 0; a < dsv4srv::SpecProfile::MAXW; ++a) c += g.spec.accept_joint[w][a]; kh.push_back(c); }
-                ks.push_back(json{{"k", k}, {"tok_s", g.tok_per_s}, {"tok_per_verify", g.tok_per_verify}, {"first_diff", diff}, {"width_rounds", kh}, {"sfx_rounds", g.sfx_rounds}, {"sfx_accepted", g.sfx_accepted}});
+                ks.push_back(json{{"k", k}, {"tok_s", g.tok_per_s}, {"tok_per_verify", g.tok_per_verify}, {"first_diff", diff}, {"width_rounds", kh}, {"sfx_rounds", g.sfx_rounds}, {"sfx_accepted", g.sfx_accepted}, {"ids", out}});
                 char b[128]; snprintf(b, sizeof b, "  K=%d %.2f (x%.3f, %.2f/verify, sfx %d/%d%s)", k, g.tok_per_s, ratio, g.tok_per_verify, g.sfx_accepted, g.sfx_rounds, diff >= 0 ? ", DIFF" : "");
                 ks_txt += b;
             }

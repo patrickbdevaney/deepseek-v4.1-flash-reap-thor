@@ -23,6 +23,8 @@
 #include "v41_draft.h"
 #include "v41_spec.h"
 #include "v41_vision.h"
+#include "v41_lazy.h"
+#include "spec_width.h"
 #include <cuda.h>
 #include <cuda_bf16.h>
 #include <unistd.h>
@@ -81,6 +83,7 @@ __global__ static void k_logit_mask(float* L, const uint32_t* bits, int V) {   /
 }
 
 struct Engine::Impl {
+    std::unique_ptr<v41lf::LazyFill> lf; int lf_k = 0; std::string lf_tag;   // C2 lazy-fill (V41_LF=1)
     EngineConfig cfg;
     v41m::Model m;
     v41m::State s;
@@ -91,6 +94,18 @@ struct Engine::Impl {
     // V2 vision: the tower, the request's span embeddings [rows, DIM], position -> span row (-1 text), and the
     // image identity per position (0 text) for prefix reuse: two images share token ids, never pixels
     std::unique_ptr<v41v::Vision> V;
+    bool vision_lazy = false;                          // DS-2 (b) V41_VISION_LAZY=1: the tower loads on the first image request
+    void load_vision_now() {
+        const auto tv = clk::now();
+        V.reset(new v41v::Vision);
+        v41v::load_vision(*V, cfg.ckpt_dir, 9216);
+        CK(cudaMalloc(&d_al, (size_t)1024 * v41::DIM * 4));
+        CK(cudaMalloc(&d_patches, (size_t)V->max_patches * v41v::PATCH_IN * 2));
+        CK(cudaMalloc(&d_spansrc, 4096 * 4));
+        vision_lazy = false;
+        if (!cfg.quiet) printf("[engine] vision tower %.2f GiB (weights + scratch for %d patches), %.0f s\n", V->gib,
+                               V->max_patches, ms_since(tv) / 1e3);
+    }
     float* d_imgemb = nullptr; size_t imgemb_rows = 0;
     float* d_al = nullptr; uint16_t* d_patches = nullptr; int* d_spansrc = nullptr;
     int* d_imgrow = nullptr; int* h_imgrow = nullptr;
@@ -140,29 +155,7 @@ struct Engine::Impl {
     // (probing K+1, with pa kept across requests, left the deep positions stale after a chat prompt and
     // under-drafted code by 0.1x). Greedy ids are the same at every K (spec identity), so this only
     // changes speed.
-    struct AdaptK {
-        static constexpr int MK = 8;
-        double T[MK + 1] = {}, pa[MK + 1] = {};
-        int cnt[MK + 1] = {};                       // rounds timed per K; the first is dropped (graph capture)
-        int round = 0;
-        void reset_accept() { for (int i = 0; i <= MK; ++i) pa[i] = 0.65; round = 0; }
-        int pick(int kmax) {
-            kmax = std::min(kmax, MK);
-            for (int k = 0; k <= kmax; ++k) if (cnt[k] < 2) return k;           // time every K (after its capture)
-            int best = 0; double bv = -1, e = 1, prod = 1;
-            for (int k = 0; k <= kmax; ++k) {
-                if (k > 0) { prod *= pa[k]; e += prod; }
-                const double v = e / T[k];
-                if (v > bv) { bv = v; best = k; }
-            }
-            if (++round % 8 == 0) best = kmax;
-            return best;
-        }
-        void update(int k, int a, double ms) {
-            if (cnt[k]++ > 0) T[k] = T[k] > 0 ? 0.9 * T[k] + 0.1 * ms : ms;
-            for (int i = 1; i <= std::min(a + 1, k); ++i) pa[i] = 0.8 * pa[i] + 0.2 * (i <= a ? 1.0 : 0.0);
-        }
-    } adapt;
+    v41w::AdaptK adapt;
     bool early_launch = [] { const char* e = getenv("V41_EARLY_LAUNCH"); return !(e && *e == '0'); }();
     bool adapt_on = [] { const char* e = getenv("V41_SPEC_ADAPT"); return e && *e == '1'; }();
     // S8 suffix drafts (SuffixDecoding / prompt lookup, include/suffix_draft.h's rule): the longest suffix
@@ -171,62 +164,7 @@ struct Engine::Impl {
     // tokens per ms beat the alternative (a DSpark round, or a plain step without a drafter):
     // E(K) = sum_{i<=K} q^i with q = EMA acceptance per match-length bucket, T(M) = EMA verify wall by
     // rows. Exact like every verify (the target's own tokens are emitted). V41_SFX=0 off, V41_SFX_K max drafts.
-    struct Sfx {
-        static constexpr int G = 3;
-        std::unordered_map<uint64_t, std::vector<int>> m;     // 3-gram (21 bits a token) -> its end positions
-        int n = 0;
-        static uint64_t key(const int* t) { return (uint64_t)t[0] << 42 | (uint64_t)t[1] << 21 | (uint64_t)t[2]; }
-        void clear() { m.clear(); n = 0; }
-        void sync(const std::vector<int>& c) {
-            for (; n < (int)c.size(); ++n) if (n >= G - 1) m[key(&c[n - G + 1])].push_back(n);
-        }
-        // longest earlier match of c's suffix; *from = the continuation's first index (< c.size())
-        int find(const std::vector<int>& c, int* from) const {
-            const int N = (int)c.size();
-            if (N < G + 1) return 0;
-            const auto it = m.find(key(&c[N - G]));
-            if (it == m.end()) return 0;
-            int best = 0, seen = 0;
-            for (auto e = it->second.rbegin(); e != it->second.rend() && seen < 64; ++e) {
-                if (*e >= N - 1) continue;
-                ++seen;
-                int L = G;
-                while (L < 256 && *e - L >= 0 && c[*e - L] == c[N - 1 - L]) ++L;
-                if (L > best) { best = L; *from = *e + 1; }
-            }
-            return best;
-        }
-        // arbitration state
-        double q[4] = {0.5, 0.65, 0.8, 0.9};                  // P(next draft accepted | previous were), by match length 3 / 4-7 / 8-15 / 16+
-        double Tv[33] = {};                                    // verify-only round wall by rows (ms), EMA
-        double Tb = 0, Eb = 0;                                 // the alternative round: wall (ms), tokens
-        static int bucket(int L) { return L >= 16 ? 3 : L >= 8 ? 2 : L >= 4 ? 1 : 0; }
-        double tv(int M) const { return Tv[M] > 0 ? Tv[M] : (Tv[1] > 0 ? Tv[1] : 40.0) * (1.0 + 0.3 * (M - 1)); }
-        // drafts to take from a match of length L with `avail` continuation tokens; 0 = do the alternative
-        int pick(int L, int avail, int kmax) const {
-            // V41_SFX_FORCE=1 (debug): every match proposes all it can, no timing -- reproducible verify widths
-            static const bool force = [] { const char* e = getenv("V41_SFX_FORCE"); return e && *e == '1'; }();
-            if (force) return std::min(avail, kmax);
-            const double qq = q[bucket(L)];
-            const double base = Tb > 0 ? Eb / Tb : 0.0;
-            int best = 0; double bv = base, e = 1, pw = 1;
-            for (int k = 1; k <= std::min(avail, kmax); ++k) {
-                pw *= qq; e += pw;
-                const double v = e / tv(k + 1);
-                if (v > bv * 1.02) { bv = v; best = k; }
-            }
-            return best;
-        }
-        void upd_sfx(int L, int K, int a, double ms) {
-            double& t = Tv[K + 1]; t = t > 0 ? 0.8 * t + 0.2 * ms : ms;
-            double& qq = q[bucket(L)];
-            for (int i = 1; i <= std::min(a + 1, K); ++i) qq = 0.85 * qq + 0.15 * (i <= a ? 1.0 : 0.0);
-        }
-        void upd_base(int M, int toks, double ms) {
-            Tb = Tb > 0 ? 0.9 * Tb + 0.1 * ms : ms; Eb = Eb > 0 ? 0.9 * Eb + 0.1 * toks : toks;
-            if (M == 1) { double& t = Tv[1]; t = t > 0 ? 0.9 * t + 0.1 * ms : ms; }
-        }
-    } sfx;
+    v41w::Sfx sfx;
     bool sfx_on = [] { const char* e = getenv("V41_SFX"); return !(e && *e == '0'); }();
     // At most 7 drafts = 8 verify rows: every bit-identical-to-M=1 path (k_nvt, cluster CNQ, A9, split sparse_attn) is
     // M <= 8 only; a 9-row verify drops onto the prefill kernels and row 0 drifts from AR (ops/logs/q6d, q6e: forced
@@ -244,6 +182,7 @@ struct Engine::Impl {
         }
         CK(cudaMemcpyAsync(s.d_pos, h_pos, n * 4, cudaMemcpyHostToDevice, st));
         CK(cudaMemcpyAsync(s.d_ids, h_ids, n * 4, cudaMemcpyHostToDevice, st));
+        v41m::embed_stage_rows(m, s, h_ids, n, st);    // DS-2 (a) V41_EMBED_NVME: rows -> s.emb_stage (no-op when off)
         CK(cudaMemcpyAsync(s.d_img, h_img, n, cudaMemcpyHostToDevice, st));
         if (stage_has_img) CK(cudaMemcpyAsync(d_imgrow, h_imgrow, n * 4, cudaMemcpyHostToDevice, st));
     }
@@ -268,9 +207,15 @@ struct Engine::Impl {
         static const bool stats = [] { const char* e = getenv("V41_ENGRAM_STATS"); return e && *e == '1'; }();
         if (stats) {
             static int n = 0; static double a = 0, b = 0, c = 0;
-            a += store.layer_us(0); b += store.layer_us(1); c += store.last_us();
-            if (++n % 64 == 0) fprintf(stderr, "[engram] %d batches: submit->L1 %.0f us, ->L14 %.0f us, ->all %.0f us (mean)\n",
-                                       n, a / n, b / n, c / n);
+            static std::mutex mu; std::lock_guard<std::mutex> g(mu);
+            static std::vector<double> all;            // C2-E I/O clause: the ->all latency percentiles
+            a += store.layer_us(0); b += store.layer_us(1); c += store.last_us(); all.push_back(store.last_us());
+            if (++n % 64 == 0) {
+                std::vector<double> v = all; std::sort(v.begin(), v.end());
+                fprintf(stderr, "[engram] %d batches: submit->L1 %.0f us, ->L14 %.0f us, ->all %.0f us (mean); ->all p50 %.0f p95 %.0f p99 %.0f us\n",
+                        n, a / n, b / n, c / n, v[v.size() / 2], v[std::min(v.size() - 1, v.size() * 95 / 100)],
+                        v[std::min(v.size() - 1, v.size() * 99 / 100)]);
+            }
         }
     }
 
@@ -339,6 +284,7 @@ struct Engine::Impl {
         pos_img.assign(ids.size(), -1);
         req_img.assign(ids.size(), 0);
         if (imgs.empty()) return;
+        if (!V && vision_lazy) load_vision_now();       // DS-2 (b): first image request
         if (!V) throw std::runtime_error("request has images but the vision tower is not loaded (no vision.safetensors, or V41_VISION=0)");
         size_t rows = 0;
         for (const auto& im : imgs) rows += im.types.size();
@@ -492,26 +438,8 @@ struct Engine::Impl {
     // S9 (default on, V41_SPEC_CONF=0 off; held-out K=3 geomean 1.299x -> 1.325x, worst prompt 0.96x -> 1.055x): after drafting K, verify only the first K' drafts, K' maximising expected tokens per ms:
     // E(K') = 1 + sum_{i<=K'} prod_{j<=i} q(c_j), q = acceptance EMA of the drafter-confidence bucket (prior: c),
     // T(K') = draft + verify wall at K' + 1 rows (EMAs). Exact like every verify; only the widths change.
-    struct ConfStop {
-        double q[10], Tv[9] = {}, Td = 0;
-        ConfStop() { for (int b = 0; b < 10; ++b) q[b] = 0.05 + 0.1 * b; }
-        static int bucket(float c) { return std::min(9, std::max(0, (int)(c * 10.f))); }
-        double tv(int M) const { return Tv[M] > 0 ? Tv[M] : (Tv[1] > 0 ? Tv[1] : 40.0) * (1.0 + 0.3 * (M - 1)); }
-        int pick(const float* c, int K) const {
-            int best = K; double bv = -1, e = 1, pr = 1;
-            for (int k = 0; k <= K; ++k) {
-                if (k > 0) { pr *= q[bucket(c[k - 1])]; e += pr; }
-                const double v = e / ((Td > 0 ? Td : 12.0) + tv(k + 1));
-                if (v > bv) { bv = v; best = k; }
-            }
-            return best;
-        }
-        void update(const float* c, int K, int a, double td, double tvm) {
-            Td = Td > 0 ? 0.9 * Td + 0.1 * td : td;
-            double& t = Tv[K + 1]; t = t > 0 ? 0.8 * t + 0.2 * tvm : tvm;
-            for (int i = 1; i <= std::min(a + 1, K); ++i) { double& v = q[bucket(c[i - 1])]; v = 0.9 * v + 0.1 * (i <= a ? 1.0 : 0.0); }
-        }
-    } cstop;
+    v41w::ConfStop cstop;
+    v41w::DetCost det;                             // C5-DET (spec_width.h): logical ms for the width policies under ASYNC lazy-fill
     bool cstop_on = [] { const char* e = getenv("V41_SPEC_CONF"); return !(e && *e == '0'); }();
     float* h_conf = nullptr;
     int last_k = 0;                                // drafts the last verify actually ran
@@ -528,6 +456,7 @@ struct Engine::Impl {
             h_ids[0] = anchor; h_ids[1] = tok;
             CK(cudaMemcpyAsync(D->d_anchor, &h_ids[0], 4, cudaMemcpyHostToDevice, st));
             CK(cudaMemcpyAsync(D->d_tok, &h_ids[1], 4, cudaMemcpyHostToDevice, st));
+            v41m::draft_stage_tok(m, *D, tok, st);     // DS-2 (a): the draft's slot-0 row (no-op when off)
             launch(&vexec[-K], [&] { v41m::draft_body(m, *D, st, K); });
             CK(cudaMemcpyAsync(h_draft, D->d_out, (v41::DSPARK_BLOCK + 1) * 4, cudaMemcpyDeviceToHost, st));
             if (cstop_on) CK(cudaMemcpyAsync(h_conf, D->d_conf, v41::DSPARK_BLOCK * 4, cudaMemcpyDeviceToHost, st));
@@ -584,7 +513,7 @@ struct Engine::Impl {
         }
         v41m::rollback_state(s, a, pos + a, st);
         kv_len = pos + 1 + a;
-        if (cstop_on && !sfx) cstop.update(h_conf, K, a, td, ms_since(t_fwd));
+        if (cstop_on && !sfx) cstop.update(h_conf, K, a, det.ms(det.td, td), det.ms(det.verify(K + 1), ms_since(t_fwd)));
         return a;
     }
 
@@ -762,7 +691,8 @@ struct Engine::Impl {
     void c1_disk_init() {
         if (c1_dir.empty() || !c1_on) return;
         std::string k = cfg.ckpt_dir + "|" + cfg.keepset + "|" + (getenv("DSV4_NVFP4_OVERLAY") ? getenv("DSV4_NVFP4_OVERLAY") : "") +
-                        "|" + std::to_string(D != nullptr) + "|v1";
+                        "|" + std::to_string(D != nullptr) + "|v1" +
+                        lf_tag;   // C2: ASYNC lazy-fill is a different function per k ("|lf<k>"); SYNC is all-384 for every k ("|lfsync")
         uint64_t h = 1469598103934665603ull; for (unsigned char c : k) { h ^= c; h *= 1099511628211ull; }
         c1_fp = h;
         char pre[64]; snprintf(pre, sizeof pre, "c1_%016llx_", (unsigned long long)c1_fp);
@@ -978,6 +908,7 @@ struct Engine::Impl {
 
 Engine::Engine(const EngineConfig& cfg) : p_(new Impl) { p_->cfg = cfg; }
 Engine::~Engine() {
+    if (p_->lf) p_->lf->stop();
     if (p_->gexec) cudaGraphExecDestroy(p_->gexec);
     if (p_->gexec2) cudaGraphExecDestroy(p_->gexec2);
     if (p_->gexec3) cudaGraphExecDestroy(p_->gexec3);
@@ -988,6 +919,8 @@ Engine::~Engine() {
     if (p_->c1_hits) fprintf(stderr, "[engine] C1 prefix cache: %ld hits (%ld from disk), %ld prompt rows not recomputed; %ld disk writes\n",
                              p_->c1_hits, p_->c1_disk_hits, p_->c1_saved_tokens, p_->c1_disk_writes);
     for (auto& sn : p_->snaps) cudaFree(sn.buf);
+    if (p_->m.embnv) fprintf(stderr, "[engine] embed row store: %llu row reads, %llu LRU hits\n",
+                             (unsigned long long)p_->m.embnv->reads(), (unsigned long long)p_->m.embnv->hits());
     for (auto& e : p_->vcache) cudaFree(e.rows);
     if (p_->vit_runs + p_->vit_cached + p_->vit_skipped)
         fprintf(stderr, "[engine] vision: %ld tower runs, %ld encoder-cache hits, %ld images inside reused prefixes\n",
@@ -1005,6 +938,13 @@ void Engine::load() {
     // NVFP4 dense overlay (ops/s07_quant.py overlay_nvfp4): served when set; the engine log line below
     // names it, so a run labelled "overlay" can be checked against what was actually loaded
     if (const char* e = getenv("DSV4_NVFP4_OVERLAY")) if (*e) o.overlay_dir = e;
+    if (const char* e = getenv("V41_EMBED_NVME")) o.embed_nvme = *e == '1';     // DS-2 (a), default OFF
+    if (const char* e = getenv("V41_DEMOTE"); e && *e) {   // C2-384: demoted residents exist only through lazy-fill
+        const char* lf = getenv("V41_LF");
+        if (!(lf && std::string(lf) == "1"))
+            throw std::runtime_error("V41_DEMOTE needs V41_LF=1 (without lazy-fill the demoted experts would silently be masked)");
+        o.demote_json = e;
+    }
     if (!I.cfg.keepset.empty()) {
         std::ifstream f(I.cfg.keepset);
         if (!f) throw std::runtime_error("cannot read keepset " + I.cfg.keepset);
@@ -1018,6 +958,7 @@ void Engine::load() {
     I.chunk = std::max(1, std::min({I.cfg.ext_chunk, v41m::State::MAX_CHUNK}));
     if (const char* e = getenv("V41_DEC_MARGIN")) I.dec_margin = std::max(0, atoi(e));
     v41m::alloc_state(I.s, I.cfg.seqmax, I.chunk);
+    v41m::alloc_embed_stage(I.m, I.s);                 // DS-2 (a): no-op unless V41_EMBED_NVME=1
     I.chunk = std::min(I.chunk, v41m::max_chunk(I.s));
     // two-stage greedy head (B2), default on (V41_HEAD2=0 off): V41_HEAD2_DELTA (logits), V41_HEAD2_CAP (candidates,
     // multiple of 8). Delta 4: V41_HEAD_PROBE measured NVFP4-vs-bf16 error rms 0.30 near the top (max 1.17 over
@@ -1046,6 +987,7 @@ void Engine::load() {
         v41m::load_drafter(*I.D, I.cfg.ckpt_dir, I.cfg.draft_dir, I.cfg.mxfp4_hw);
         v41m::alloc_drafter(*I.D, I.s.max_rows);
         v41m::prepare_draft_head(I.m, *I.D, I.st);
+        v41m::alloc_draft_embed(I.m, *I.D, I.st);      // DS-2 (a): no-op unless V41_EMBED_NVME=1
         I.active_k = I.cfg.spec_k;
         I.D->conf_on = I.cstop_on;
         CK(cudaHostAlloc(&I.h_conf, v41::DSPARK_BLOCK * 4, 0));
@@ -1086,14 +1028,10 @@ void Engine::load() {
     if (const char* ve = getenv("V41_VISION"); !(ve && *ve == '0')) {
         if (FILE* f = fopen((I.cfg.ckpt_dir + "/vision.safetensors").c_str(), "rb")) {
             fclose(f);
-            const auto tv = clk::now();
-            I.V.reset(new v41v::Vision);
-            v41v::load_vision(*I.V, I.cfg.ckpt_dir, 9216);
-            CK(cudaMalloc(&I.d_al, (size_t)1024 * v41::DIM * 4));
-            CK(cudaMalloc(&I.d_patches, (size_t)I.V->max_patches * v41v::PATCH_IN * 2));
-            CK(cudaMalloc(&I.d_spansrc, 4096 * 4));
-            if (!I.cfg.quiet) printf("[engine] vision tower %.2f GiB (weights + scratch for %d patches), %.0f s\n", I.V->gib,
-                                     I.V->max_patches, ms_since(tv) / 1e3);
+            if (const char* vl = getenv("V41_VISION_LAZY"); vl && *vl == '1') {
+                I.vision_lazy = true;                   // DS-2 (b): nothing allocated until an image arrives
+                if (!I.cfg.quiet) printf("[engine] vision tower: lazy (V41_VISION_LAZY=1), loaded on the first image request\n");
+            } else I.load_vision_now();
         }
     }
     CK(cudaMalloc(&I.d_imgrow, I.chunk * 4)); CK(cudaHostAlloc(&I.h_imgrow, I.chunk * 4, 0));
@@ -1103,6 +1041,25 @@ void Engine::load() {
     CK(cudaHostAlloc(&I.h_draft, (v41::DSPARK_BLOCK + 1) * 4, 0)); CK(cudaHostAlloc(&I.h_tgt, I.chunk * 4, 0));
     I.hid.resize((size_t)I.chunk * 2 * v41::ENGRAM_COLS);
     I.h_logits.resize(v41::VOCAB);
+    // C2 lazy-fill (v41_lazy.h): last, so its memory clause sees every other allocation; graphs are captured later
+    if (v41lf::Config lc = v41lf::Config::from_env(); lc.on) {
+        // C2-384 memory clause: the C1 RAM tier fills AFTER attach (up to V41_C1_MB): charge it now
+        lc.deferred_gib = I.c1_on ? (double)I.c1_budget / 1073741824.0 : 0.0;
+        I.lf.reset(new v41lf::LazyFill);
+        I.lf_k = I.lf->init(I.m, lc);
+        I.lf_tag = I.lf->key_tag();
+    }
+    {   // C5-DET (spec_width.h): under ASYNC lazy-fill the verify widths change the output, so they must not depend on wall time
+        std::string err;
+        I.det = v41w::DetCost::from_env(I.lf && !I.lf->sync() && I.lf_k > 0, &err);
+        if (!err.empty()) throw std::runtime_error(err);
+        if (I.det.on) {
+            char b[96]; snprintf(b, sizeof b, "|det%g,%g,%g", I.det.t1, I.det.slope, I.det.td);
+            I.lf_tag += b;                              // ASYNC output depends on the cost model: C1 disk fingerprint
+            if (!I.cfg.quiet) printf("[engine] C5-DET: spec widths from the logical cost model (t1 %.1f ms, slope %.2f, draft %.1f ms), not wall time\n",
+                                     I.det.t1, I.det.slope, I.det.td);
+        }
+    }
     I.c1_disk_init();
     I.loaded = true;
 }
@@ -1173,14 +1130,14 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
         }
         if (sk > 0) {
             const int a = I.verify(tok, pos, sk, p, rng, q, sprop.data());
-            I.sfx.upd_sfx(sL, sk, a, ms_since(tr));
+            I.sfx.upd_sfx(sL, sk, a, I.det.ms(I.det.verify(sk + 1), ms_since(tr)));
             ++gs.sfx_rounds; gs.sfx_accepted += a;
         } else if (spec && !lv && K > 0) {
             const int a = I.verify(tok, pos, K, p, rng, q);
             emitted_by_spec += a + 1;
             if (I.last_k < SpecProfile::MAXW) ++gs.spec.accept_joint[I.last_k][a];
-            if (adapt) I.adapt.update(K, a, ms_since(tr));
-            if (I.sfx_on) I.sfx.upd_base(K + 1, a + 1, ms_since(tr));
+            if (adapt) I.adapt.update(K, a, I.det.ms(I.det.dspark(I.last_k), ms_since(tr)));
+            if (I.sfx_on) I.sfx.upd_base(K + 1, a + 1, I.det.ms(I.det.dspark(I.last_k), ms_since(tr)));
         } else if (lv) {
             I.step(tok, pos);                         // mode 0: full-head logits in row 0
             I.kv_len = pos + 1;
@@ -1192,8 +1149,8 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
             I.kv_len = pos + 1;
             q.push_back(I.sample(p, rng, (greedy && I.h2) || sfast));
             if (spec) ++gs.spec.accept_joint[0][0];
-            if (adapt) I.adapt.update(0, 0, ms_since(tr));
-            if (I.sfx_on) I.sfx.upd_base(1, 1, ms_since(tr));
+            if (adapt) I.adapt.update(0, 0, I.det.ms(I.det.verify(1), ms_since(tr)));
+            if (I.sfx_on) I.sfx.upd_base(1, 1, I.det.ms(I.det.verify(1), ms_since(tr)));
         }
         ++gs.verifies;
     }
@@ -1208,7 +1165,7 @@ GenStats Engine::generate(const std::vector<int>& ids, const GenParams& p, const
     return gs;
 }
 
-bool Engine::has_vision() const { return p_->V != nullptr; }
+bool Engine::has_vision() const { return p_->V != nullptr || p_->vision_lazy; }
 void Engine::reset() { p_->ctx.clear(); p_->ctx_img.clear(); p_->kv_len = 0; if (p_->loaded) p_->reset_all(); else p_->reuse_floor = 0; }
 int Engine::context_len() const { return (int)p_->ctx.size(); }
 const std::vector<int>& Engine::context_ids() const { return p_->ctx; }
